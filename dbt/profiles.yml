@@ -1,0 +1,16 @@
+settletrace:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "var/{{ env_var('ST_ENV','local') }}/bank.db"
+      threads: 2
+    cloud:
+      type: snowflake
+      account: "{{ env_var('SF_ACCOUNT','unset') }}"
+      user: "{{ env_var('SF_USER','unset') }}"
+      password: "{{ env_var('SF_PASSWORD','unset') }}"
+      database: SETTLETRACE
+      warehouse: TRANSFORM
+      schema: MART
+      threads: 2

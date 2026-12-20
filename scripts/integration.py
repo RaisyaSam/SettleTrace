@@ -1,0 +1,69 @@
+"""Exercise three real DAG runs against a dedicated MinIO bucket."""
+
+import hashlib
+import os
+from unittest.mock import patch
+from datetime import datetime, timezone
+from pathlib import Path
+
+import boto3
+from airflow.models import DagBag
+from airflow.utils.state import DagRunState
+
+import pipeline as p
+
+
+def check():
+    assert os.environ["ST_ENV"].startswith("integration-")
+    client = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"])
+    bucket = os.environ["BUCKET"]
+    assert bucket.startswith("integration-")
+    client.create_bucket(Bucket=bucket)
+    bag = DagBag(os.environ["AIRFLOW__CORE__DAGS_FOLDER"], include_examples=False)
+    assert not bag.import_errors, bag.import_errors
+
+    first = bag.get_dag("settletrace_daily").get_task("transaction_ingestion")
+    assert first.retries == 2
+    with patch.dict(os.environ, FAILURE_WEBHOOK="https://example.invalid/test"), patch(
+        "urllib.request.urlopen"
+    ) as send:
+        first.on_failure_callback(
+            {"task_instance": first, "run_id": "synthetic-failure"}
+        )
+        send.assert_called_once()
+        assert b"synthetic-failure" in send.call_args.args[0].data
+
+    def execute(mode, number, **conf):
+        dag = bag.get_dag("settletrace_" + mode)
+        run = dag.test(
+            execution_date=datetime(2026, 5, number, tzinfo=timezone.utc), run_conf=conf
+        )
+        assert run.state == DagRunState.SUCCESS
+        assert len(run.get_task_instances()) == 6
+        assert all(t.state == "success" for t in run.get_task_instances())
+
+    day = "2026-03-01"
+    broken = p.main("demo", day)
+    assert broken[5:9] == (0, 25000, 1, 1)
+    execute("daily", 1, day="2026-03-02")
+    execute("backfill", 2, day="2026-03-02")
+    execute("recover", 3, batch=broken[1])
+    with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert db.sql("select count(*) from fact").fetchone()[0] == 110000
+        assert db.sql("select count(*) from audit where state='OK'").fetchone()[0] == 3
+        assert (
+            db.sql(
+                "select discrepancy from reports join audit on run_id=batch where action='recover'"
+            ).fetchone()[0]
+            == 0
+        )
+        objects = client.list_objects_v2(Bucket=bucket)["Contents"]
+        assert len(objects) == 19, len(objects)
+        for obj in objects:
+            body = client.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
+            assert hashlib.sha256(body).hexdigest() == Path(obj["Key"]).stem
+    print("PASS: 3 DAG runs, 18 tasks, 19 verified objects, 110000 payments")
+
+
+if __name__ == "__main__":
+    check()

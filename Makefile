@@ -1,0 +1,23 @@
+PY=.venv/bin/python
+setup:
+	python3 -m venv .venv
+	$(PY) -m pip install -r requirements.txt
+	test -f .env || cp .env.example .env
+storage:
+	docker compose up -d minio
+	$(PY) -m scripts.storage
+generate pipeline simulate-incident recover demo:
+	$(PY) pipeline.py $@
+dashboard:
+	PYTHONPATH=. $(PY) -m streamlit run dashboard/app.py --server.address localhost --server.headless true
+test:
+	$(PY) -m pytest -q
+models:
+	.venv/bin/dbt build --project-dir dbt --profiles-dir dbt
+benchmark:
+	$(PY) -m scripts.benchmark
+.PHONY: setup storage generate pipeline simulate-incident recover demo dashboard test models benchmark
+
+.PHONY: integration
+integration: storage
+	docker compose --profile scheduler run --rm airflow bash /opt/project/scripts/integration.sh

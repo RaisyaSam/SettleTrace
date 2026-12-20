@@ -1,0 +1,16 @@
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+var/
+target/
+logs/
+.user.yml
+.DS_Store
+.env.*
+!.env.example
+*.db
+*.db.wal
+*.pem
+*.key
+*.log

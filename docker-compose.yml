@@ -1,0 +1,30 @@
+services:
+  minio:
+    build:
+      context: .
+      dockerfile: infrastructure/Minio.Dockerfile
+    command: server /data --console-address ":9001"
+    ports: ["127.0.0.1:9000:9000","127.0.0.1:9001:9001"]
+    environment:
+      MINIO_ROOT_USER: ${AWS_ACCESS_KEY_ID}
+      MINIO_ROOT_PASSWORD: ${AWS_SECRET_ACCESS_KEY}
+    volumes: ["objects:/data"]
+  airflow:
+    profiles: [scheduler]
+    build:
+      context: .
+      dockerfile: infrastructure/Dockerfile
+    env_file: .env
+    environment:
+      ST_ENV: ${ST_ENV:-local}
+      S3_ENDPOINT: http://minio:9000
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/project/airflow/dags
+      PYTHONPATH: /opt/project
+    volumes: [".:/opt/project","scheduler:/opt/airflow"]
+    ports: ["127.0.0.1:8080:8080"]
+    command: standalone
+volumes:
+  objects:
+  scheduler:

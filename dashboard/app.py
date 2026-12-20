@@ -1,0 +1,220 @@
+import streamlit as st
+import pipeline as p
+import duckdb
+from decimal import Decimal
+
+st.set_page_config(page_title="SettleTrace · Operations", layout="wide")
+st.markdown(
+    """<style>
+header{visibility:hidden} .block-container{padding:2.6rem 3rem}
+[data-testid=stSidebar]{border-right:1px solid #25374b}
+[data-testid=stMetric]{background:#102034;border:1px solid #23384c;border-radius:14px;padding:16px}
+[data-testid=stMetricValue]{font-size:1.55rem;font-weight:600}
+h1{letter-spacing:-1.5px}h3{font-size:1.1rem}
+.tag{color:#46dbbb;letter-spacing:2px;font-size:12px;font-weight:bold}
+</style>""",
+    unsafe_allow_html=True,
+)
+
+
+def q(query, *args):
+    with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as c:
+        return c.execute(query, args).df()
+
+
+def money(x):
+    return f"RM{Decimal(int(x))/100:,.2f}"
+
+
+def cards(**items):
+    for col, (k, v) in zip(st.columns(len(items)), items.items()):
+        col.metric(k.replace("_", " "), v)
+
+
+def table(df):
+    st.dataframe(df, hide_index=True, width="stretch")
+
+
+def tag(t):
+    st.markdown(f'<div class="tag">{t}</div>', unsafe_allow_html=True)
+
+
+pages = [
+    "Executive Overview",
+    "Pipeline Health",
+    "Financial Reconciliation",
+    "Data Quality",
+    "Exception Investigation",
+    "Data Lineage",
+    "Incident Simulator",
+    "Recovery History",
+]
+if not (p.ROOT / "bank.db").exists():
+    st.info("Run make demo first.")
+    st.stop()
+with st.sidebar:
+    st.markdown("## :green[◈] SettleTrace")
+    st.caption("FINANCIAL OPERATIONS")
+    page = st.radio("Navigation", pages, label_visibility="collapsed")
+    st.divider()
+    day = str(
+        st.selectbox(
+            "Business date",
+            q("select distinct day::varchar d from audit order by 1 desc").d,
+        )
+    )
+    st.caption("Synthetic bank  /  MYR  /  Malaysia")
+i = pages.index(page)
+tag("OPERATIONS   /   " + day + "   ·   MYR")
+st.title(page)
+a = q("select * from audit where day=? order by started desc", day)
+if i == 6:
+    scenario = st.selectbox("Fault injection", p.SCENARIOS)
+    st.warning(
+        "Simulation replaces the selected synthetic input with a new 100,000-payment fixture. Audit history is retained."
+    )
+    if st.button("Run simulation"):
+        try:
+            p.simulate(day, scenario)
+        except Exception as e:
+            st.error(str(e))
+        else:
+            st.rerun()
+    if st.button("Recover selected date", type="primary"):
+        p.main("recover", day)
+        st.rerun()
+    table(a)
+    st.stop()
+if i == 1:
+    cards(
+        Attempts=len(a),
+        Failed=(a.state == "FAILED").sum(),
+        Last_duration=f"{a.duration.iloc[0]:.2f} s",
+        Last_state=a.state.iloc[0],
+    )
+    st.bar_chart(a.set_index("started").duration, color="#36dabc")
+    table(a)
+    st.stop()
+if "reports" not in q("show tables").name.tolist():
+    st.stop()
+history = q(
+    "select * from reports join audit on batch=run_id where day=? order by started desc",
+    day,
+)
+if history.empty:
+    st.warning("No committed report for this date.")
+    st.stop()
+r = history.iloc[0]
+if a.batch.iloc[0] != r.batch:
+    st.warning("Latest attempt failed or is running. Showing last committed report.")
+issues = q("select * from exceptions where run_id=? order by id", r.batch)
+if i in [0, 2]:
+    cards(
+        Payments=f"{r.transactions:,}",
+        Payment_value=money(r.gross),
+        Settlements=f"{int(r.settlements):,}",
+        Matched=f"{100*(1-r.affected/r.transactions):.2f}%",
+    )
+    with st.container(border=True):
+        st.subheader(
+            "The RM0.00 Mystery" if r.action == "demo" else "Settlement controls"
+        )
+        cards(
+            Net_difference=money(r.net),
+            Gross_discrepancy=money(r.discrepancy),
+            Missing=int(r.missing),
+            Duplicates=int(r.duplicates),
+        )
+        if r.net == 0 and r.discrepancy:
+            st.warning(
+                "Totals agree. Opposing differences cancel out. Open Exception Investigation to inspect the payment references."
+            )
+        table(
+            issues[
+                ["id", "category", "severity", "difference_sen", "source_system"]
+            ].head(15)
+        )
+    st.subheader("Payment volume by channel")
+    st.bar_chart(
+        q(
+            "select channel,count(*) payments from silver_payments where business_date=? group by 1",
+            day,
+        ).set_index("channel"),
+        color="#36dabc",
+        horizontal=True,
+        height=200,
+    )
+elif i == 3:
+    age = q(
+        "select round(epoch(now()-max(received))/60,1) mins from files where batch=?",
+        r.batch,
+    ).mins[0]
+    cards(
+        Rejected=r.rejected,
+        Payment_completeness=f"{100*r.transactions/r.expected_rows:.2f}%",
+        Ingestion_age=f"{age} min",
+        Quality_score=f"{100*r.transactions/(r.transactions+r.rejected):.2f}%",
+    )
+    st.caption(
+        "Quality score uses accepted payments divided by accepted payments plus all quarantined records."
+    )
+    table(q("select * from quarantine where day=?", day))
+    table(q("select source,checksum,received from files where batch=?", r.batch))
+elif i in [4, 5]:
+    if i == 5:
+        st.markdown(
+            "**Bronze**  →  Typed silver snapshots  →  **Payment fact**  →  Reconciliation report"
+        )
+    ids = issues.id.unique().tolist()
+    chosen = st.selectbox("Flagged payment", ids) if ids else ""
+    tx = st.text_input("Search transaction ID", key="lookup").strip() or chosen
+    if tx:
+        table(
+            issues[issues.id == tx][
+                ["category", "expected_sen", "actual_sen", "difference_sen", "evidence"]
+            ]
+        )
+        for src in [
+            "payments",
+            "settlements",
+            "gateway",
+            "ledger",
+            "refunds",
+            "merchant_sales",
+        ]:
+            st.subheader(src.title())
+            table(
+                q(
+                    f"select * exclude(run_id,business_date) from silver_{src} where business_date=? and id=?",
+                    day,
+                    tx,
+                )
+            )
+        if i == 5:
+            table(q("select * from files where batch=?", r.batch))
+else:
+    rec = a[a.action == "recover"]
+    cards(
+        Recoveries=len(rec),
+        Success_rate=f"{100*(rec.state=='OK').mean():.1f}%" if len(rec) else "—",
+    )
+    table(
+        history[
+            [
+                "started",
+                "action",
+                "scenario",
+                "transactions",
+                "settlements",
+                "net",
+                "discrepancy",
+                "problems",
+                "state",
+                "batch",
+            ]
+        ]
+    )
+    st.caption("Amounts in sen. Failed attempts appear in Pipeline Health.")
+    if st.button("Recover selected date"):
+        p.main("recover", day)
+        st.rerun()

@@ -1,0 +1,27 @@
+version: 2
+sources:
+  - name: bank
+    schema: "{{ 'MART' if target.type == 'snowflake' else 'main' }}"
+    tables:
+      - name: silver_payments
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: account_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('bank','silver_accounts')
+                    field: account_id
+      - name: silver_accounts
+      - name: files
+        config:
+          loaded_at_field: received
+          freshness:
+            warn_after: {count: 26, period: hour}
+            error_after: {count: 48, period: hour}
+models:
+  - name: channel_daily
+    columns:
+      - name: gross_sen
+        data_tests: [not_null]

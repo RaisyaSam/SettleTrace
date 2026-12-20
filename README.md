@@ -1,0 +1,130 @@
+![SettleTrace by Raisya Sam](screenshots/banner.svg)
+
+# SettleTrace · Financial Data Reconciliation & Reliability Platform
+
+**10,000 payments. 10,000 settlements. RM0.00 net difference. Two wrong payouts.**
+
+SettleTrace is a synthetic Malaysian digital bank built to investigate one question. How do you prove that *each* payment settled correctly when the daily totals already agree?
+
+[Investigate the rules](reconciliation/check.sql) · [Read the incident playbook](docs/incidents/README.md) · [Inspect the tests](tests/test_bank.py) · [Verification log](docs/progress.md)
+
+![Live operations overview](screenshots/overview.png)
+
+## The RM0.00 Mystery
+
+A payment processor owes RM4,506,760.43 for the day. The report matches that figure exactly. Grouping settlement references by bank transaction reveals what the totals concealed.
+
+| Payment on 1 March 2026 | Expected | Received | Difference |
+|---|---:|---:|---:|
+| 2026-03-01-0000001 | RM125.00 | RM0.00 | −RM125.00 |
+| 2026-03-01-0000002 | RM125.00 | RM250.00 | +RM125.00 |
+| **Combined** | **RM250.00** | **RM250.00** | **RM0.00** |
+
+The sum of absolute differences is **RM250.00**. This measures gross exposure across the two records. It does not imply a realized loss. Removing duplicate rows by payment ID would hide the second payout. SettleTrace retains both distinct settlement references.
+
+## Run the investigation
+
+Use Python 3.12, Make and macOS or Linux. The default object store requires Docker Compose. From the SettleTrace directory run
+
+```sh
+make setup
+make storage
+make demo
+make models
+make dashboard
+```
+
+To verify MinIO and Airflow together, run `make integration` after setup. This builds both images, runs the three DAGs and checks object contents against the warehouse. The first MinIO build compiles a pinned source release and can take several minutes. See the [Docker verification guide](docs/runbooks/integration.md).
+
+For the verified laptop path without Docker, use the filesystem backend in the same shell.
+
+```sh
+make setup
+export STORE=file
+make demo
+make models
+make dashboard
+```
+
+Open [localhost:8501](http://localhost:8501) and choose **Exception Investigation**. Switch between the flagged IDs and compare settlement references against the bank and ledger rows.
+
+![Record investigation](screenshots/investigation.png)
+
+Use **Recovery History → Recover selected date** or run the following in a shell with the same storage configuration.
+
+```sh
+make recover
+make recover
+make models
+make test
+```
+
+The generator writes the corrected file to `var/local/input/2026-03-01/corrected.parquet`. Both repairs produce 10,000 unique payouts and zero exceptions. Batch IDs and audit timestamps deliberately change. Run make demo to restore the puzzle.
+
+## Daily workload
+
+```sh
+make generate DAY=2026-03-02
+make pipeline DAY=2026-03-02
+make models
+.venv/bin/dbt source freshness --project-dir dbt --profiles-dir dbt
+make simulate-incident DAY=2026-03-03 INCIDENT=amount
+make recover DAY=2026-03-03
+```
+
+Python and Faker produce 100,000 successful payments per standard date across DuitNow, FPX, card and QR channels. All identifiers, merchants, account aliases and events are synthetic. The ten [incident exercises](docs/incidents/README.md) cover schema drift, missing files, duplicate delivery, delayed records, failed publication and historical repairs.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  A[Python and Faker] --> B[Parquet deliveries]
+  B --> C[Bronze · MinIO or filesystem]
+  C --> D[DuckDB typed silver]
+  D --> Q[Quarantine]
+  D --> E[SQL matching and gold facts]
+  D --> F[dbt incremental channels]
+  E --> G[Streamlit investigation]
+  H[Audit and manifests] --> G
+  I[Airflow or Make] -. orchestrates .-> A
+  I -. orchestrates .-> C
+  I -. orchestrates .-> E
+```
+
+The local engine uses a single writer and date replacement. File digests prevent duplicate object storage. Contract checks, a full outer join across payment systems and the gold report share a publication transaction. Independent audit records retain failures. Rebuild the dbt channel mart separately with make models. The dashboard reads committed DuckDB outputs directly.
+
+```mermaid
+erDiagram
+  DIM_ACCOUNT ||--o{ PAYMENT : owns
+  MERCHANT ||--o{ PAYMENT : accepts
+  PAYMENT ||--o| GATEWAY : captured
+  PAYMENT ||--o{ SETTLEMENT : paid
+  PAYMENT ||--o{ LEDGER : posts
+  PAYMENT ||--o{ REFUND : returns
+  AUDIT ||--o{ FILES : ingests
+  AUDIT ||--o| REPORTS : publishes
+  REPORTS ||--o{ EXCEPTIONS : records
+```
+
+[Data dictionary](docs/architecture/model.md) · [Design decisions](docs/architecture/decisions.md) · [Airflow, S3 and Snowflake](docs/runbooks/deploy.md)
+
+## What did incremental loading buy us?
+
+One local macOS arm64 run with Python 3.12, DuckDB 1.4.4 and three 100,000-payment dates. The benchmark rebuilds the channel mart, republishes one date, times two dbt CLI invocations including startup and compares every output row.
+
+| dbt operation | Wall time |
+|---|---:|
+| Incremental, one changed date | 2.634 s |
+| Full refresh, three dates | 2.478 s |
+
+Full refresh won this small trial. The incremental query still scans for changed run IDs. Run `make benchmark` to reproduce on your machine. These timings exclude generation, ingestion and network storage. They do not predict cloud performance.
+
+## Limits and next experiments
+
+The system assumes complete daily snapshots, one payout per successful payment and full refunds. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+
+[90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
+
+**Author** · [Raisya Sam](https://github.com/RaisyaSam)
+
+[Original settlement delivery](examples/mystery/settlements.parquet) · [Corrected delivery](examples/mystery/corrected.parquet)

@@ -1,0 +1,26 @@
+# Docker verification
+
+Run these commands from the project root with Python 3.12, Docker Engine and Compose v2 or later. On a Mac with Homebrew Colima, start the engine with `colima start --cpu 3 --memory 4 --disk 25` and check `docker version` for both client and server. Use `colima start` on subsequent boots.
+
+```sh
+make setup
+make test
+make integration
+```
+
+The first build compiles the [MinIO server release](https://github.com/minio/minio/tree/9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a) from a Go module pinned to its commit. Allow several minutes and network access to Docker Hub and the Go module proxy. This avoids requiring a prebuilt MinIO server or client image. The release is a separate AGPL-3.0 component. The repository license covers SettleTrace source. Use this stack for local demonstrations only.
+
+## What the test runs
+
+1. Start MinIO bound to loopback ports 9000 and 9001 and verify the development bucket is accessible.
+2. Build Airflow 2.10.5, migrate a temporary metadata database and import all DAGs. Use a separate temporary warehouse and a new test bucket.
+3. Generate the faulty 10,000-payment date. Execute daily processing and historical backfill for a 100,000-payment date. Select the faulty date by its original batch ID and run recovery.
+4. Require six successful tasks per DAG, exactly 110,000 payment facts after replay, zero discrepancy after recovery and correct SHA-256 hashes for every object. Nine files per date plus one corrected settlement should yield nineteen objects.
+
+The test uses Airflow's in-process DAG runner. It does not require a running scheduler or transmit notifications. For the scheduler UI see [deployment](deploy.md). Stop project services with `docker compose --profile scheduler down`. Volumes persist. Avoid deleting them when retaining audit evidence.
+
+## Troubleshooting
+
+- If Docker Hub reports an unverified account, verify that account before using authenticated pulls. Public dependencies require no private registries.
+- If a previous shell exported STORE=file, use `unset STORE` before the MinIO quick start. Keep the .env endpoint local and use dedicated synthetic credentials.
+- Check `docker compose logs minio` and confirm ports 9000, 9001 and 8080 are free. Run only one writer against the development DuckDB warehouse.
