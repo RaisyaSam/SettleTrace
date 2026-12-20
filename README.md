@@ -1,14 +1,12 @@
-![SettleTrace by Raisya Sam](screenshots/banner.svg)
+![SettleTrace by Raisya Sam · Payment reconciliation and data reliability](assets/banner.png)
 
-# SettleTrace · Financial Data Reconciliation & Reliability Platform
+# SettleTrace
 
-**10,000 payments. 10,000 settlements. RM0.00 net difference. Two wrong payouts.**
+**10,000 payments. 10,000 settlements. RM0.00 net difference. Would you sign off?**
 
-SettleTrace is a synthetic Malaysian digital bank built to investigate one question. How do you prove that *each* payment settled correctly when the daily totals already agree?
+I built SettleTrace to investigate what matching totals can hide. This synthetic Malaysian banking platform traces each payment across gateway, settlement and ledger records, then tests whether a corrected batch can be replayed safely.
 
-[Investigate the rules](reconciliation/check.sql) · [Read the incident playbook](docs/incidents/README.md) · [Inspect the tests](tests/test_bank.py) · [Verification log](docs/progress.md)
-
-![Live operations overview](screenshots/overview.png)
+[Run the investigation](#run-the-investigation) · [Read the matching SQL](reconciliation/check.sql) · [Explore incidents](docs/incidents/README.md) · [Inspect the tests](tests/test_bank.py) · [Verification log](docs/progress.md)
 
 ## The RM0.00 Mystery
 
@@ -21,6 +19,8 @@ A payment processor owes RM4,506,760.43 for the day. The report matches that fig
 | **Combined** | **RM250.00** | **RM250.00** | **RM0.00** |
 
 The sum of absolute differences is **RM250.00**. This measures gross exposure across the two records. It does not imply a realized loss. Removing duplicate rows by payment ID would hide the second payout. SettleTrace retains both distinct settlement references.
+
+![SettleTrace dashboard showing two settlement exceptions despite a zero net difference](screenshots/overview.png)
 
 ## Run the investigation
 
@@ -125,6 +125,10 @@ The system assumes complete daily snapshots, one payout per successful payment a
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 
-**Author** · [Raisya Sam](https://github.com/RaisyaSam)
-
 [Original settlement delivery](examples/mystery/settlements.parquet) · [Corrected delivery](examples/mystery/corrected.parquet)
+
+---
+
+**[Raisya Sam](https://github.com/RaisyaSam)** · Data Engineer · Malaysia
+
+[Explore Coingecko](https://github.com/RaisyaSam/Coingecko) · [More projects](https://github.com/RaisyaSam?tab=repositories)
