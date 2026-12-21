@@ -178,7 +178,7 @@ def check():
                 for day_number in (1, 2)
             ]
         )
-    write_changes(later, 1)
+    write_changes(later, 1, with_reference=True)
     execute("transactions", 9, day=later)
     with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
         batch, checked, problems, affected = db.sql(
@@ -188,8 +188,21 @@ def check():
             where action='transaction-delta'
         """
         ).fetchone()
-        assert (checked, problems, affected) == (1, 3, 1)
-    write_changes(later, 2, correct=True)
+        assert (checked, problems, affected) == (1, 4, 1)
+        assert (
+            db.execute(
+                """
+            select count(*) from silver_payments p
+            join silver_accounts a using(business_date,account_id,run_id)
+            join silver_reference r using(business_date,channel,currency,run_id)
+            join silver_merchants m using(business_date,merchant_id,run_id)
+            join silver_merchant_sales s using(business_date,id,merchant_id,run_id)
+            where p.run_id=? and s.sen=p.sen+1""",
+                [batch],
+            ).fetchone()
+            == (1,)
+        )
+    write_changes(later, 2, correct=True, with_reference=True)
     execute("transactions", 10, day=later)
     execute("recover", 11, batch=batch)
     with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
@@ -199,24 +212,32 @@ def check():
             join reports using(run_id) join audit on batch=run_id
             where action='transaction-delta' order by revision"""
             ).fetchall()
-            == [(1, 3, 1), (1, 0, 0), (0, 0, 0)]
+            == [(1, 4, 1), (1, 0, 0), (0, 0, 0)]
         )
         assert db.sql(
             """select outcome,count(*) from transaction_changes group by 1 order by 1"""
-        ).fetchall() == [("APPLIED", 10), ("STALE", 5)]
+        ).fetchall() == [("APPLIED", 18), ("STALE", 9)]
         assert (
             db.sql(
                 """select source,count(*),count(distinct checksum) from files join audit using(batch)
         where action='transaction-delta' group by 1 order by 1"""
             ).fetchall()
-            == [(src, 3, 2) for src in ("gateway", "ledger", "payments", "settlements")]
+            == [(src, 3, 2) for src in sorted(set(p.contracts) - {"refunds"})]
         )
+        for table, condition in [
+            ("dim_account", "account_id=501"),
+            ("silver_merchants", "merchant_id=80"),
+            ("silver_reference", "channel='DuitNow Online'"),
+        ]:
+            assert db.sql(
+                f"select count(*) from {table} where {condition}"
+            ).fetchone() == (0,)
         objects = client.list_objects_v2(Bucket=bucket)["Contents"]
-        assert len(objects) == 30, len(objects)
+        assert len(objects) == 38, len(objects)
         for obj in objects:
             body = client.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
             assert hashlib.sha256(body).hexdigest() == Path(obj["Key"]).stem
-    print("PASS: 11 DAG runs, 51 tasks, 30 verified objects, 110000 payments")
+    print("PASS: 11 DAG runs, 51 tasks, 38 verified objects, 110000 payments")
 
 
 if __name__ == "__main__":

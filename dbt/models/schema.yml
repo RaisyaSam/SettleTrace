@@ -7,12 +7,9 @@ sources:
         columns:
           - name: id
             data_tests: [unique, not_null]
-          - name: account_id
-            data_tests:
-              - relationships:
-                  arguments:
-                    to: source('bank','silver_accounts')
-                    field: account_id
+      - name: silver_merchant_sales
+      - name: silver_merchants
+      - name: silver_reference
       - name: payment_revisions
         columns:
           - name: business_date

@@ -11,6 +11,18 @@ KEYS = {
     "settlements": ("reference_id",),
     "gateway": ("id",),
     "ledger": ("id", "leg"),
+    "merchant_sales": ("id",),
+    "accounts": ("account_id",),
+    "merchants": ("merchant_id",),
+    "reference": ("channel", "currency"),
+}
+
+
+# Dependents can be inserted, moved or deleted in the same batch as their parents.
+DEPENDENTS = {
+    "accounts": ("payments",),
+    "merchants": ("payments", "merchant_sales"),
+    "reference": ("payments",),
 }
 
 
@@ -36,9 +48,7 @@ def collect(db, folder, root, day, replay_batch):
 
     paths = sorted(folder.glob("*.parquet"))
     if not paths or any(path.stem not in KEYS for path in paths):
-        raise ValueError(
-            "expected transaction delta files for payments, settlements, gateway or ledger"
-        )
+        raise ValueError("expected transaction delta files for " + ", ".join(KEYS))
     return {path.stem: archive(path, root, f"day={day}/{path.stem}") for path in paths}
 
 
@@ -104,6 +114,9 @@ def stage(db, src, path, day):
     if src == "settlements":
         valid.append("isfinite(settled_at)")
     key_checks = [f"{k} is not null" for k in keys]
+    if src == "reference":
+        key_checks.append("currency='MYR'")
+        valid.append("scale_digits=2")
     if src == "ledger":
         key_checks.append("leg in (-1,1)")
     if db.execute(
@@ -123,7 +136,10 @@ def stage(db, src, path, day):
                       where operation='UPSERT' and refund_due_sen is null"""
         )
     # Serialize typed columns in contract order, independent of Parquet column order.
-    key = "id||':'||leg::varchar" if src == "ledger" else keys[0]
+    key = {
+        "ledger": "id||':'||leg::varchar",
+        "reference": "to_json([channel,currency])::varchar",
+    }.get(src, keys[0] + "::varchar")
     packed = ",".join(f"{k}:={k}" for k in fields)
     db.execute(
         f"""
@@ -202,18 +218,25 @@ def merge(db, day, batch, src, fields, matching):
     if not db.sql(
         "select 1 from withdrawn union all select 1 from added limit 1"
     ).fetchone():
-        return
-    # A settlement correction can move a reference from one payment to another.
-    db.execute(
-        f"""
-        insert into dirty select ?,id from (
-           (select {matching} from withdrawn except select {matching} from added)
-           union all
-           (select {matching} from added except select {matching} from withdrawn)
+        return False
+    if src in DEPENDENTS:
+        # Renames retain the key. Only actual removals can strand existing rows.
+        db.execute(
+            f"""create temp table removed_{src} as
+                       select {keys} from withdrawn except select {keys} from added"""
         )
-    """,
-        [day],
-    )
+    else:
+        # A settlement correction can move a reference from one payment to another.
+        db.execute(
+            f"""
+            insert into dirty select ?,id from (
+               (select {matching} from withdrawn except select {matching} from added)
+               union all
+               (select {matching} from added except select {matching} from withdrawn)
+            )
+        """,
+            [day],
+        )
     predicate = " and ".join(f"s.{k}=w.{k}" for k in KEYS[src])
     db.execute(
         f"delete from silver_{src} s using withdrawn w where s.business_date=? and {predicate}",
@@ -222,20 +245,42 @@ def merge(db, day, batch, src, fields, matching):
     db.execute(f"insert into silver_{src} select ?,?,* from added", [day, batch])
     if src == "payments":
         payment_updates(db, day, batch)
+    return True
+
+
+def validate_links(db, day, batch, changed):
+    """Validate new child rows and deleted parent keys against the final batch."""
+    for parent, children in DEPENDENTS.items():
+        keys = ",".join(KEYS[parent])
+        scale = "and scale_digits=2" if parent == "reference" else ""
+        for child in children:
+            if (
+                child in changed
+                and db.execute(
+                    f"""
+                select 1 from silver_{child} c anti join
+                    (select {keys} from silver_{parent} where business_date=? {scale}) p
+                    using({keys})
+                where c.business_date=? and c.run_id=? limit 1
+            """,
+                    [day, day, batch],
+                ).fetchone()
+            ):
+                raise ValueError(f"broken reference in {child} delta to {parent}")
+            if (
+                parent in changed
+                and db.execute(
+                    f"""
+                select 1 from silver_{child} semi join removed_{parent} using({keys})
+                where business_date=? limit 1
+            """,
+                    [day],
+                ).fetchone()
+            ):
+                raise ValueError(f"cannot delete {parent} key still used by {child}")
 
 
 def payment_updates(db, day, batch):
-    if db.execute(
-        """
-        select 1 from added p
-        left join silver_accounts a on a.business_date=? and a.account_id=p.account_id
-        left join silver_merchants m on m.business_date=? and m.merchant_id=p.merchant_id
-        left join silver_reference r on r.business_date=? and r.channel=p.channel and r.currency=p.currency
-        where a.city is null or m.merchant_name is null or r.scale_digits is distinct from 2 limit 1
-    """,
-        [day] * 3,
-    ).fetchone():
-        raise ValueError("broken reference in payments delta")
     db.execute(
         """
         create or replace temp table owners_changed as
@@ -281,7 +326,10 @@ def apply(db, day, batch, paths, inputs):
         create temp table owners_changed(id varchar)
     """
     )
+    changed = set()
     for src, path in paths.items():
         fields = stage(db, src, path, day)
         decide(db, day, batch, src)
-        merge(db, day, batch, src, fields, inputs[src])
+        if merge(db, day, batch, src, fields, inputs.get(src)):
+            changed.add(src)
+    validate_links(db, day, batch, changed)

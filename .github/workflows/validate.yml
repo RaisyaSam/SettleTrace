@@ -19,12 +19,12 @@ jobs:
       - run: make test
       - run: make storage
       - run: make demo && make models && make recover && make models
-      - name: Verify incremental transaction ingestion and channel totals
+      - name: Verify transaction and reference changes, recovery and channel totals
         run: |
-          .venv/bin/python -m scripts.transaction_example 1
+          .venv/bin/python -m scripts.transaction_example 1 --with-reference
           make transaction-delta
           make models
-          .venv/bin/python -m scripts.transaction_example 2 --correct
+          .venv/bin/python -m scripts.transaction_example 2 --with-reference --correct
           make transaction-delta
           make transaction-delta
           make models

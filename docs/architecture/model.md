@@ -30,11 +30,23 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | report_exceptions | Complete findings for a report run_id, retaining the detection time of unchanged findings |
 | merchant_daily / channel_daily | payment count and gross by date and merchant / dbt-managed channel aggregate |
 
-For [transaction changes](../runbooks/transactions.md), `record_key` is the payment ID for payments and gateway, the reference ID for settlements and `id:leg` for ledger entries. The current Silver row's `run_id` identifies its last material write. Join to `files` by batch and source. Rows on a single date can originate in several batches. The channel mart uses the date's `payment_revisions.run_id` for all channels. Merchant totals use their last contributing update.
+For [transaction changes](../runbooks/transactions.md), `record_key` is the transaction ID for payments, gateway and merchant sales, the settlement reference ID for settlements and `id:leg` for ledger entries. Accounts and merchants use their numeric IDs as text. Channel references use a JSON array of channel and currency. The current Silver row's `run_id` identifies its last material write. Join to `files` by batch and source. Rows on a single date can originate in several batches. The channel mart uses the date's `payment_revisions.run_id` for all channels. Merchant totals use their last contributing update.
 
 Use `fact` filtered by business date for current matches. Filtering it by the most recent report ID would omit unchanged payments. Use `report_exceptions` and `report_refund_history` for [point-in-time queries](../runbooks/reconciliation.md).
 
 An OPEN detection remains part of its historical report. Absence from a new report indicates clearance. Recovery History compares the two snapshots. Gross discrepancy covers settlement differences only. Refund and ledger alerts are independent. The model expects one settlement per successful payment. The general ledger represents payment principal only.
+
+## Customer account history
+
+`dim_account` returns Type 2 intervals for each account. The start date is inclusive and the end date is exclusive. A different alias or city starts a new version. An account missing from a published daily snapshot closes its previous version. Reinstatement starts a new interval even with identical attributes. A day without a daily snapshot, including a refund-only delivery, does not establish absence. Same-date corrections replace daily values. The audit and Bronze files preserve earlier submissions.
+
+```sql
+select account_id, alias, city, business_date, valid_until
+from dim_account
+where account_id = 1
+  and business_date <= date '2026-03-02'
+  and (valid_until is null or valid_until > date '2026-03-02');
+```
 
 ## Ledger and refund controls
 

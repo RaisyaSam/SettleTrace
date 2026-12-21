@@ -340,15 +340,30 @@ elif i in [4, 5]:
                 st.subheader("Incremental source files for this transaction")
                 table(
                     q(
-                        """select f.source,f.batch,f.checksum,f.received from files f
+                        """with payment as (
+                        select * from silver_payments where business_date=$1 and id=$2
+                    ), sale as (
+                        select * from silver_merchant_sales where business_date=$1 and id=$2
+                    ), sources as (
+                        select 'payments' as source,run_id from payment
+                        union all select 'settlements',run_id from silver_settlements where business_date=$1 and id=$2
+                        union all select 'gateway',run_id from silver_gateway where business_date=$1 and id=$2
+                        union all select 'ledger',run_id from silver_ledger where business_date=$1 and id=$2
+                        union all select 'merchant_sales',run_id from sale
+                        union all select 'accounts',run_id from silver_accounts
+                            semi join payment using(business_date,account_id)
+                        union all select 'reference',run_id from silver_reference
+                            semi join payment using(business_date,channel,currency)
+                        union all select 'merchants',run_id from silver_merchants
+                            where business_date=$1 and merchant_id in (
+                                select merchant_id from payment union select merchant_id from sale)
+                    )
+                    select f.source,f.batch,f.checksum,f.received from files f
                     join audit a using(batch) where a.action='transaction-delta'
-                    and (f.source,f.batch) in (
-                        select 'payments',run_id from silver_payments where business_date=? and id=?
-                        union all select 'settlements',run_id from silver_settlements where business_date=? and id=?
-                        union all select 'gateway',run_id from silver_gateway where business_date=? and id=?
-                        union all select 'ledger',run_id from silver_ledger where business_date=? and id=?
-                    )""",
-                        *([day, tx] * 4),
+                    and (f.source,f.batch) in (select source,run_id from sources)
+                    order by f.source""",
+                        day,
+                        tx,
                     )
                 )
             if "report_refunds" in tables:

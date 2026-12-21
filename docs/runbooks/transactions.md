@@ -1,4 +1,4 @@
-# Incremental transaction ingestion
+# Incremental transaction and reference data ingestion
 
 Use this path when a processor submits new records, corrections or withdrawals for a day that already has a committed daily snapshot. That snapshot supplies reference data and a payment volume baseline. The original daily files can be offline. For a first load use `make pipeline`. For refunds use [refund changes](refunds.md#incremental-refunds).
 
@@ -12,26 +12,28 @@ make generate ROWS=500
 make pipeline
 make models
 
-.venv/bin/python -m scripts.transaction_example 1
+.venv/bin/python -m scripts.transaction_example 1 --with-reference
 make transaction-delta
 make models
 
-.venv/bin/python -m scripts.transaction_example 2 --correct
+.venv/bin/python -m scripts.transaction_example 2 --with-reference --correct
 make transaction-delta
 make transaction-delta
 make models
 ```
 
-The first change moves the payment to Card, adjusts its timestamp, marks its gateway transaction failed and adds one sen to the settlement and both ledger leg magnitudes. The ledger still balances. Its principal now differs from the bank record. Each dbt build compares channel counts and gross sen to all current payments.
+Version 1 adds synthetic account 501, merchant 80 and the DuitNow Online channel. It moves the first payment to those keys, changes its time and marks its gateway capture failed. It adds one sen to the merchant sale, settlement and both ledger leg magnitudes. The ledger balances but posts the wrong principal. The four findings concern gateway status, merchant amount, settlement amount and ledger principal.
+
+Version 2 moves the payment and sale back to the original keys and withdraws all three temporary reference records. Each dbt build checks channel totals and same-day relationships. Omit `--with-reference` on both commands in a fresh environment to try just the four original feeds.
 
 | Step | New decisions | IDs checked | Findings | Settlement discrepancy |
 |---|---|---:|---:|---:|
 | Daily baseline | — | 500 | 0 | 0 sen |
-| Version 1 | 5 applied | 1 | 3 | 1 sen |
-| Version 2 | 5 applied | 1 | 0 | 0 sen |
-| Repeat version 2 | 5 replays | 0 | 0 | 0 sen |
+| Version 1 | 9 applied | 1 | 4 | 1 sen |
+| Version 2 | 9 applied | 1 | 0 | 0 sen |
+| Repeat version 2 | 9 replays | 0 | 0 | 0 sen |
 
-Run `make dashboard` in the same shell. Select **Financial Reconciliation** for decisions and work counts or **Data Lineage** for the source batches behind `2026-03-02-0000001`. To see all three initial findings, pause after version 1 or query its report ID in `report_exceptions`.
+Run `make dashboard` in the same shell. Select **Financial Reconciliation** for decisions and work counts or **Data Lineage** for the source batches behind `2026-03-02-0000001`. To see all four initial findings, pause after version 1 or query its report ID in `report_exceptions`.
 
 ## Submit a batch
 
@@ -43,14 +45,46 @@ Place one or more complete Parquet files in `var/<ST_ENV>/transactions/YYYY-MM-D
 | `settlements.parquet` | `reference_id` | `id`, `sen`, `settled_at` |
 | `gateway.parquet` | `id` | `sen`, `status` |
 | `ledger.parquet` | `id`, `leg` | `signed_sen` |
+| `merchant_sales.parquet` | `id` | `merchant_id`, `sen` |
+| `merchants.parquet` | `merchant_id` | `merchant_name` |
+| `accounts.parquet` | `account_id` | `alias`, `city` |
+| `reference.parquet` | `channel`, `currency` | `scale_digits` |
 
 - Include a positive integer `version` on each row. Start each date, source and key independently. Supply at most one distinct change per key in a file. Identical rows collapse. Unknown columns, empty files and conflicting changes fail the batch.
 - `operation` defaults to `UPSERT` when the column is absent. Send the complete replacement row. For `DELETE`, include the key, version and operation only. Non-key fields must be null if present. To change a key, delete the old key and insert the new one together.
 - Use positive integer MYR sen for `sen`, signed integer sen for ledger amounts, and +1 or −1 for `leg`. The matcher checks direction and principal separately. Use local Malaysia timestamps. Payment events must fall on the batch date. Accounts, merchants and channel/currency combinations must exist on that date.
 - Payments accept optional `refund_due_sen`. An omitted or null value means the full principal when `needs_refund` is true and zero otherwise. Repeat any partial approval when replacing a payment. Payment IDs remain unique across dates. The resulting date must retain at least 90% of its baseline expected payment count and at least one payment.
-- Merchant sales are an independent source. Adding a payment does not invent a sale or a payout. A missing counterpart can create a legitimate REVIEW until the source is supplied. Merchant sales and dimensions still use daily snapshots.
+- Merchant sales are an independent source. Adding a payment does not invent a sale or a payout. A missing counterpart can create a legitimate REVIEW until the source is supplied. A merchant sale needs a valid merchant on the same date. The reconciliation rule matches the transaction ID and checks the amount. Payment-based `merchant_daily` totals stay independent of merchant submissions.
+- Use non-negative integer account and merchant IDs, nonblank names, synthetic aliases and cities. Reference changes accept MYR with two decimal places. To rename a channel, insert its new key, update dependent payments and delete the old key.
+- Final-state validation lets you add, move or withdraw related records together. A key on another date cannot satisfy the relationship. If a payment loses its account, merchant or channel, or a sale loses its merchant, every change in the batch rolls back.
 
-For a single gateway correction, run this after the example in the same shell. It changes a different payment.
+## Correct a customer account on its own
+
+This example uses a separate synthetic warehouse and leaves the eight-file example intact.
+
+```sh
+(
+set -e
+export ST_ENV=account-demo-$(date +%s) DAY=2026-03-02 STORE=file
+make generate ROWS=500
+make pipeline
+.venv/bin/python - <<'PY'
+import pipeline as p
+folder = p.transaction_inbox(p.DAY)
+folder.mkdir(parents=True)
+with p.duckdb.connect() as db:
+    db.sql("""select 1 account_id, 'SIM-01' as alias, 'Ipoh' city,
+                     1 as version""").write_parquet(str(folder / "accounts.parquet"))
+PY
+make transaction-delta
+)
+```
+
+The latest revision has `checked = 0`. The alias appears in `silver_accounts` and [account history](../architecture/model.md#customer-account-history). Later daily snapshots retain their own attributes.
+
+## Correct a gateway record
+
+For a single gateway correction, run this after the eight-file example in the same shell. It changes a different payment.
 
 ```sh
 .venv/bin/python - <<'PY'
@@ -85,4 +119,4 @@ A failure rolls back the whole batch, including version decisions, merchant tota
 
 **Full date recovery and backfill replace the daily snapshot.** Include all intended corrections in the replacement. Version history survives replacement. Replaying an already accepted version cannot restore an overwritten change. Send a higher version if needed.
 
-Run `.venv/bin/python -m pytest -W error -q tests/test_transaction_delta.py` for local coverage and `make integration` for [Airflow and MinIO checks](integration.md).
+Run `.venv/bin/python -m pytest -W error -q tests/test_transaction_delta.py tests/test_reference_delta.py` for local coverage and `make integration` for [Airflow and MinIO checks](integration.md).

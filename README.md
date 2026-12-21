@@ -76,18 +76,24 @@ A new standalone refund uses the existing `id`, `reference_id`, `sen` and `kind`
 
 [Try a one-sen correction](docs/runbooks/refunds.md#incremental-refunds) · [Version and recovery tests](tests/test_refund_delta.py)
 
-### Correct a transaction across four feeds
+### Correct payments and reference data together
 
-After the first daily load, send just the records that changed. Put one or more of `payments.parquet`, `settlements.parquet`, `gateway.parquet` and `ledger.parquet` under `var/local/transactions/2026-03-02/`. Each row carries a version. An explicit `DELETE` removes one key. A bad file rolls back all four feeds together.
+After the first daily load, put only changed records under `var/local/transactions/2026-03-02/`. Send any combination of these eight Parquet files.
+
+| Payment records | Related records |
+|---|---|
+| `payments.parquet`, `settlements.parquet`, `gateway.parquet`, `ledger.parquet` | `merchant_sales.parquet`, `merchants.parquet`, `accounts.parquet`, `reference.parquet` |
+
+A channel and its first payment can arrive together. Deleting an account still used by a payment rolls back the entire batch. Correcting an alias updates account history without rechecking financial transactions.
 
 ```sh
 make transaction-delta DAY=2026-03-02
 make models
 ```
 
-In the [worked example](docs/runbooks/transactions.md), five changes across four feeds produce three findings on one transaction. A correction clears all three. Replaying the earlier batch leaves the corrected rows intact.
+In the [worked example](docs/runbooks/transactions.md), nine changes across eight files produce four findings on one transaction. A correction clears all four. Replaying the earlier batch leaves the corrected rows intact.
 
-[File contracts and recovery](docs/runbooks/transactions.md#submit-a-batch) · [Regression tests](tests/test_transaction_delta.py) · [Airflow DAGs](airflow/dags/settletrace.py)
+[File contracts and recovery](docs/runbooks/transactions.md#submit-a-batch) · [Transaction tests](tests/test_transaction_delta.py) · [Reference data tests](tests/test_reference_delta.py) · [Airflow DAGs](airflow/dags/settletrace.py)
 
 ### How much work does a correction trigger?
 
@@ -161,7 +167,7 @@ Python and Faker produce 100,000 successful payments per standard date across Du
 flowchart LR
   A[Python and Faker] --> B[Parquet deliveries]
   S[Standalone refunds] --> C
-  T[Versioned transaction changes] --> C
+  T[Transaction and reference changes] --> C
   B --> C[Bronze · MinIO or filesystem]
   C --> D[DuckDB typed silver]
   D --> Q[Quarantine]
@@ -207,7 +213,7 @@ Full refresh won this small trial. The current model uses a separate revision pe
 
 ## Limits and next experiments
 
-The four transaction feeds require a daily baseline before changes can be applied. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+The eight feeds in `transaction-delta` require a daily baseline before changes can be applied. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

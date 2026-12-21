@@ -39,6 +39,10 @@ def validate_daily(db, n, scenario):
     left join reference using(channel,currency) where city is null or merchant_name is null or scale_digits is distinct from 2 limit 1"""
     ).fetchone():
         raise ValueError("broken reference")
+    if db.sql(
+        """select 1 from merchant_sales anti join merchants using(merchant_id) limit 1"""
+    ).fetchone():
+        raise ValueError("broken reference in merchant_sales to merchants")
     if scenario == "partial":
         raise RuntimeError("interrupted after silver")
     if scenario == "watermark":
@@ -197,11 +201,7 @@ def run(
                     delta=delta,
                     transaction_paths=paths if transactions else None,
                 )
-                sql(
-                    """create or replace view dim_account as with changes as (
-                select * from silver_accounts qualify lag(city||alias) over(partition by account_id order by business_date) is distinct from city||alias)
-                select *,lead(business_date) over(partition by account_id order by business_date) valid_until from changes"""
-                )
+                sql((BASE / "reconciliation" / "dim_account.sql").read_text())
                 finish("REVIEW" if result[9] or result[11] else "OK")
                 sql("commit")
                 return result
