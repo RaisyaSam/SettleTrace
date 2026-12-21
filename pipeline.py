@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from data_generator.bank import generate
 from data_quality.contracts import stage, contracts
 from ingestion.store import archive
+from reconciliation.publication import publish
 
 BASE = Path(__file__).resolve().parent
 load_dotenv(BASE / ".env")
@@ -87,11 +88,6 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
                         != count
                     ):
                         raise ValueError("watermark omitted rows")
-                sql(
-                    (BASE / "reconciliation/check.sql").read_text(),
-                    {"sla": int(os.getenv("SLA_HOURS", "48"))},
-                )
-
                 # Backfill old snapshots once, atomically with the first new publication.
                 legacy = sql(
                     """select table_name from information_schema.columns
@@ -106,40 +102,12 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
                         f"then {principal} when not needs_refund then 0 end"
                     )
 
-                def save(table, query, history=False):
-                    q = f"select date '{day}' business_date,'{batch}' run_id,* from ({query})"
-                    sql(f"create table if not exists {table} as {q} limit 0")
-                    if not history:
-                        sql(f"delete from {table} where business_date=?", [day])
-                    sql(f"insert into {table} {q}")
-
-                for src in contracts:
-                    save("silver_" + src, "select * from " + src)
-                save("exceptions", "select * from issues", True)
-                save("fact", "select * from matched")
-                save(
-                    "merchant_daily",
-                    "select merchant_id,count(*) orders,sum(sen) gross from payments group by 1",
-                )
-                save(
-                    "reports",
-                    """select count(expected) transactions,sum(expected) gross,sum(payouts) settlements,
-                sum(actual)-sum(coalesce(expected,0)) net,sum(abs(actual-coalesce(expected,0))) discrepancy,
-                countif(payouts=0 and expected is not null) missing,countif(payouts>1) duplicates,
-                (select count(*) from issues) problems,
-                (select count(distinct id) from issues where id in (select id from payments)) affected,
-                (select count(*) from quarantine where day=date '"""
-                    + day
-                    + """') rejected,
-                max(event_at) latest from matched""",
-                    True,
-                )
+                result = publish(c, day, batch, int(os.getenv("SLA_HOURS", "48")))
                 sql(
                     """create or replace view dim_account as with changes as (
                 select * from silver_accounts qualify lag(city||alias) over(partition by account_id order by business_date) is distinct from city||alias)
                 select *,lead(business_date) over(partition by account_id order by business_date) valid_until from changes"""
                 )
-                result = sql("select * from reports where run_id=?", [batch]).fetchone()
                 finish("REVIEW" if result[9] or result[11] else "OK")
                 sql("commit")
                 return result

@@ -62,3 +62,22 @@ def generate(folder, day, n=100000, mystery=False):
                 f"""select * from ({models['settlements']}) where id!='{day}-0000001'
             union all select id,'EXTRA-'||id,sen,settled_at from ({models['settlements']}) where id='{day}-0000002'"""
             ).write_parquet(str(folder / "settlements.parquet"))
+
+
+def defer_instalment(source, destination, payment_day):
+    """Move payment 202's second reference between generated delivery snapshots."""
+    first = source / "refunds.parquet"
+    later = destination / "refunds.parquet"
+    ref = f"R2-{payment_day}-0000202"
+    with duckdb.connect() as db:
+        db.read_parquet(str(first)).create("original")
+        db.read_parquet(str(later)).create("delivery")
+        row = db.execute(
+            "select * from original where reference_id=?", [ref]
+        ).fetchone()
+        if row is None:
+            raise ValueError("missing second instalment in synthetic fixture")
+        db.execute("insert into delivery values (?,?,?,?)", row)
+        db.execute("delete from original where reference_id=?", [ref])
+        db.table("original").write_parquet(str(first))
+        db.table("delivery").write_parquet(str(later))

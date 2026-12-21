@@ -12,7 +12,9 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | silver_gateway / silver_merchant_sales | one capture status and amount / merchant and amount per id |
 | silver_settlements | reference_id, payment id, sen and settled_at |
 | silver_ledger | id and leg (+1 debit, −1 credit), signed_sen |
-| silver_refunds | reference_id, id, positive sen and kind (REFUND or REVERSAL) |
+| silver_refunds | Delivery-date snapshot of reference_id, payment id, positive sen and kind (REFUND or REVERSAL) |
+| report_refunds | One counted reference per report run, with report business_date, payment id, delivery_date, delivery_run_id, reference_id, sen and kind |
+| refund_refreshes | One automatic report run_id linked to the trigger_batch and the payment date's source_batch |
 | quarantine | current date, source, typed payload after conversion. Consult bronze for original values |
 | fact | full outer match per id, expected and actual settlement sen, payouts, latest payout, ledger balance, refund_due_sen, refunds (reference count) and returned (total sen) |
 | reports | committed run_id and business_date, transaction count, gross sen, payout count, net and absolute settlement differences, missing and duplicate IDs, issue count, affected bank IDs, rejects and latest event |
@@ -64,12 +66,43 @@ Run `make demo`, then open the warehouse at `var/local/bank.db` under the defaul
 ```sql
 select f.id, f.expected as payment_sen, f.refund_due_sen, f.returned,
        f.returned - f.refund_due_sen as difference_sen,
-       r.reference_id, r.kind, r.sen as instalment_sen
-from fact f left join silver_refunds r using (business_date, id)
+       r.delivery_date, r.reference_id, r.kind, r.sen as instalment_sen
+from fact f left join report_refunds r using (business_date, run_id, id)
 where f.business_date = date '2026-03-01' and f.id = '2026-03-01-0000202'
 order by r.reference_id;
 ```
 
-The two references each return 11,623 sen against 23,246 sen approved. If one is missing, restore the complete refund file for the original payment date. If the approval was incorrect, correct the payment source independently. Run `make recover DAY=2026-03-01` twice and compare reports and references. The demo recovery also applies its corrected settlement file. Later instalments require resubmitting the original date with all references and the updated cumulative approval. There is no cross-date accumulation.
+The two references each return 11,623 sen against 23,246 sen approved. If one is missing, check which delivery file should contain that reference. If the approval was incorrect, correct the payment source independently. Run `make recover DAY=2026-03-01` twice and compare reports and references. The demo recovery also applies its corrected settlement file.
 
 Run `.venv/bin/python -m pytest -q -k 'refund or authorization or legacy_files or invalid_returns'` for targeted coverage, including missing instalments, invalid values, repeat delivery, recovery and schema upgrades.
+
+## Cross-date refunds
+
+The payment ID is unique across payment dates. The input folder date is the delivery date of the refund file. Each return uses the original payment ID. Include later instalments in the complete delivery-day snapshot alongside that day's other sources. A standalone refund-only batch is outside this input contract.
+
+1. Replace the incoming Silver partition. Reject a payment ID with multiple owners or an active reference with conflicting payment IDs, amounts or kinds. An identical reference on multiple dates counts once, using its earliest delivery date.
+2. [Allocate each reference](../../reconciliation/refunds.sql) to its payment if the purchase date is on or before the delivery date. An unknown or premature return stays an orphan on its delivery date. Backfilling the missing earlier payment automatically removes the orphan from the current delivery report and updates the payment report.
+3. Compare the old and new sets of references in both directions. A changed amount, deleted row or change of delivery date triggers a refresh. Unchanged replays preserve previous lineage without another automatic refresh. Each direct run still creates its own report.
+4. [Publish](../../reconciliation/publication.py) the incoming date and all affected dates together. Each refreshed date uses its committed Silver sources and gets a separate audit row with action `refund_refresh`. A failure rolls back all report and Silver changes. The initiating attempt remains in the audit as FAILED.
+
+A report reflects everything known at publication time. A shortfall immediately raises an exception, with no grace period. Later instalments can clear it or create an excess. The original approval stays authoritative. To change it, correct the original payment snapshot. To amend or withdraw a return, replace the **delivery** snapshot containing it and reprocess that day. A second identical delivery still counts if its first copy is removed. For conflicting copies, reconcile the source records before replay.
+
+### Follow a month-end correction
+
+Run `make refund-demo` and inspect `var/refund-demo/bank.db`. The demo regenerates only its two synthetic input dates in the dedicated environment. Repeat runs reset April's delivery before simulating the late instalment again.
+
+```sql
+select a.started, a.action, a.state, r.problems, rr.delivery_date,
+       rr.reference_id, rr.sen, f.checksum, x.trigger_batch
+from reports r
+join audit a on a.batch = r.run_id
+join report_refunds rr on rr.run_id = r.run_id
+join files f on f.batch = rr.delivery_run_id and f.source = 'refunds'
+left join refund_refreshes x on x.run_id = r.run_id
+where rr.id = '2026-03-31-0000202'
+order by a.started, rr.delivery_date, rr.reference_id;
+```
+
+Group by report run before summing. The March report initially counts one 11,623-sen reference. Its automatic refresh counts two totalling 23,246 sen. The April batch can be OK even if a March report needs REVIEW. Inspect linked reports in the dashboard or Airflow exception task for findings on other dates. Reports predating the upgrade retain their evidence. On upgrade the pipeline seeds reference lineage for the then-active snapshots only.
+
+Run `.venv/bin/python -m pytest -q tests/test_cross_date.py` to verify replay, corrections, orphan reassignment, atomic failure, upgrades and dashboard lineage.

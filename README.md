@@ -38,6 +38,19 @@ In the demo, search for **`2026-03-01-0000202`** in **Exception Investigation**.
 
 An identical delivery of an existing reference counts once. The payment and settlement remain RM697.38 throughout. [Inspect the contract, SQL example and recovery steps](docs/architecture/model.md#partial-refunds).
 
+### When the second instalment crosses month-end
+
+On 31 March the bank has returned RM116.23 of an approved RM232.46. The second RM116.23 arrives in the 1 April file. SettleTrace automatically updates the March report from **REVIEW** to **OK** and preserves the original shortfall for audit. April records the delivery without creating an orphan or counting the payment twice.
+
+After setup, try the isolated filesystem demo.
+
+```sh
+make refund-demo
+ST_ENV=refund-demo STORE=file make dashboard
+```
+
+Select **2026-03-31 → Data Lineage** and search for `2026-03-31-0000202`. Compare both delivery dates, references and file checksums. **Recovery History** shows the first report and the automatic refresh. [How corrections and backfills work](docs/architecture/model.md#cross-date-refunds) · [Allocation SQL](reconciliation/refunds.sql) · [Regression tests](tests/test_cross_date.py)
+
 ## Run the investigation
 
 Use Python 3.12, Make and macOS or Linux. The default object store requires Docker Compose. From the SettleTrace directory run
@@ -120,6 +133,8 @@ erDiagram
   AUDIT ||--o{ FILES : ingests
   AUDIT ||--o| REPORTS : publishes
   REPORTS ||--o{ EXCEPTIONS : records
+  REPORTS ||--o{ REPORT_REFUNDS : counts
+  AUDIT ||--o{ REPORT_REFUNDS : delivers
 ```
 
 [Data dictionary](docs/architecture/model.md) · [Design decisions](docs/architecture/decisions.md) · [Airflow, S3 and Snowflake](docs/runbooks/deploy.md)
@@ -137,7 +152,7 @@ Full refresh won this small trial. The incremental query still scans for changed
 
 ## Limits and next experiments
 
-The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references against one cumulative approval. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Each delivery date still needs a full source snapshot. The local engine scans active references and payment IDs to detect changes and rebuilds only the affected dates. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

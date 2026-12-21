@@ -95,7 +95,8 @@ if i == 1:
     st.bar_chart(a.set_index("started").duration, color="#36dabc")
     table(a)
     st.stop()
-if "reports" not in q("show tables").name.tolist():
+tables = q("show tables").name.tolist()
+if "reports" not in tables:
     st.stop()
 history = q(
     "select * from reports join audit on batch=run_id where day=? order by started desc",
@@ -105,6 +106,21 @@ if history.empty:
     st.warning("No committed report for this date.")
     st.stop()
 r = history.iloc[0]
+source_batch = r.batch
+if r.action == "refund_refresh":
+    link = q("select * from refund_refreshes where run_id=?", r.batch).iloc[0]
+    source_batch = link.source_batch
+    st.caption(f"Refunds updated automatically by delivery batch {link.trigger_batch}.")
+if "refund_refreshes" in tables:
+    updates = q(
+        """select day::varchar as payment_date, state, problems
+           from refund_refreshes join audit on batch=run_id
+           join reports using(run_id) where trigger_batch=?""",
+        r.batch,
+    )
+    if not updates.empty:
+        st.subheader("Related reports updated")
+        table(updates)
 if a.batch.iloc[0] != r.batch:
     st.warning("Latest attempt failed or is running. Showing last committed report.")
 issues = q("select * from exceptions where run_id=? order by id", r.batch)
@@ -147,7 +163,7 @@ if i in [0, 2]:
 elif i == 3:
     age = q(
         "select round(epoch(now()-max(received))/60,1) mins from files where batch=?",
-        r.batch,
+        source_batch,
     ).mins[0]
     cards(
         Rejected=r.rejected,
@@ -159,7 +175,7 @@ elif i == 3:
         "Quality score uses accepted payments divided by accepted payments plus all quarantined records."
     )
     table(q("select * from quarantine where day=?", day))
-    table(q("select source,checksum,received from files where batch=?", r.batch))
+    table(q("select source,checksum,received from files where batch=?", source_batch))
 elif i in [4, 5]:
     if i == 5:
         st.markdown(
@@ -205,6 +221,17 @@ elif i in [4, 5]:
             "merchant_sales",
         ]:
             st.subheader(src.title())
+            if src == "refunds" and "report_refunds" in tables:
+                table(
+                    q(
+                        """select delivery_date,reference_id,kind,sen,delivery_run_id
+                       from report_refunds where run_id=? and id=?
+                       order by delivery_date,reference_id""",
+                        r.batch,
+                        tx,
+                    )
+                )
+                continue
             table(
                 q(
                     f"select * exclude(run_id,business_date) from silver_{src} where business_date=? and id=?",
@@ -213,7 +240,19 @@ elif i in [4, 5]:
                 )
             )
         if i == 5:
-            table(q("select * from files where batch=?", r.batch))
+            table(q("select * from files where batch=?", source_batch))
+            if "report_refunds" in tables:
+                st.subheader("Refund delivery files")
+                table(
+                    q(
+                        """select distinct delivery_date,f.batch,f.path,f.checksum
+                       from report_refunds rr join files f on rr.delivery_run_id=f.batch
+                       where rr.run_id=? and rr.id=? and f.source='refunds'
+                       order by delivery_date""",
+                        r.batch,
+                        tx,
+                    )
+                )
 else:
     rec = a[a.action == "recover"]
     cards(

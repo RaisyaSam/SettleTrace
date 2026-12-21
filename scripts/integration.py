@@ -11,6 +11,7 @@ from airflow.models import DagBag
 from airflow.utils.state import DagRunState
 
 import pipeline as p
+from data_generator.bank import defer_instalment
 
 
 def check():
@@ -43,9 +44,25 @@ def check():
         assert all(t.state == "success" for t in run.get_task_instances())
 
     day = "2026-03-01"
-    broken = p.main("demo", day)
-    assert broken[5:9] == (0, 25000, 1, 1)
-    execute("daily", 1, day="2026-03-02")
+    later = "2026-03-02"
+    p.prepare(day, 10000, mystery=True)
+    p.prepare(later, 100000)
+    defer_instalment(p.inbox(day), p.inbox(later), day)
+    broken = p.run(day, "demo", n=10000)
+    assert broken[5:10] == (0, 25000, 1, 1, 3)
+    execute("daily", 1, day=later)
+    with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert db.sql(
+            """select problems,discrepancy from reports join refund_refreshes using(run_id)"""
+        ).fetchall() == [(2, 25000)]
+        assert (
+            db.sql(
+                """select count(distinct delivery_date),sum(sen)
+               from report_refunds join refund_refreshes using(run_id)
+               where id='2026-03-01-0000202'"""
+            ).fetchone()
+            == (2, 23246)
+        )
     execute("backfill", 2, day="2026-03-02")
     execute("recover", 3, batch=broken[1])
     with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:

@@ -21,3 +21,7 @@ benchmark:
 .PHONY: integration
 integration: storage
 	docker compose --profile scheduler run --rm airflow bash /opt/project/scripts/integration.sh
+
+.PHONY: refund-demo
+refund-demo:
+	STORE=file ST_ENV=refund-demo $(PY) -m scripts.refund_demo
