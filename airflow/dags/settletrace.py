@@ -97,7 +97,7 @@ def workflow(mode):
 
             with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as c:
                 return c.execute(
-                    """select business_date::varchar,category,count(*) from exceptions
+                    """select business_date::varchar,category,count(*) from report_exceptions
                        where run_id=? or run_id in
                          (select run_id from refund_refreshes where trigger_batch=?)
                        group by 1,2 order by 1,2""",

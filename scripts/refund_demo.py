@@ -31,7 +31,7 @@ def demo(refund_only=False):
             """
             select a.action, a.state, count(*) as refund_references,
                    sum(r.sen) as returned_sen, max(r.delivery_date) as latest_delivery
-            from report_refunds r join audit a on a.batch=r.run_id
+            from report_refund_history r join audit a on a.batch=r.run_id
             where r.id=? and (r.run_id=? or r.run_id in
               (select run_id from refund_refreshes where trigger_batch=?))
             group by a.started,a.action,a.state order by a.started

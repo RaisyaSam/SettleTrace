@@ -15,13 +15,20 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | silver_refunds | Daily feed's delivery-date snapshot of reference_id, payment id, positive sen and kind (REFUND or REVERSAL) |
 | silver_refund_only | Independently replaceable delivery-date snapshot with the same columns as silver_refunds |
 | refund_changes | Per-run incremental decisions with business_date, run_id, feed, reference_id, id, version, operation, sen, kind and outcome (APPLIED, STALE or REPLAY) |
-| report_refunds | One counted reference per report run, with report business_date, payment id, delivery_date, delivery_run_id, reference_id, sen and kind |
+| active_refunds | One current allocation per reference_id with owner business_date and id, delivery_date, delivery_run_id, sen and kind |
+| reconciliation_runs | Per-date revision and run_id, sla_hours, rules_hash, distinct IDs checked, fact upserts and removed facts |
+| evidence_windows | Per date and id, originating run_id and validity from start_rev inclusive to end_rev exclusive. Null end_rev means still active |
+| report_refunds | Physical receipts written when a transaction is checked, with owner, reference, amount, kind and delivery lineage |
+| report_refund_history | Complete counted references per report run_id, including unchanged allocations |
 | refund_refreshes | One automatic report run_id linked to the trigger_batch and the payment date's source_batch |
 | quarantine | current date, source, typed payload after conversion. Consult bronze for original values |
-| fact | full outer match per id, expected and actual settlement sen, payouts, latest payout, ledger balance, refund_due_sen, refunds (reference count) and returned (total sen) |
+| fact | Current full outer match per business_date and id, with run_id of the last check for that ID, expected and actual settlement sen, payouts, latest payout, ledger balance, refund_due_sen, refunds (reference count) and returned (total sen) |
 | reports | committed run_id and business_date, transaction count, gross sen, payout count, net and absolute settlement differences, missing and duplicate IDs, issue count, affected bank IDs, rejects and latest event |
-| exceptions | run_id and stable exception_id per id and category, actual minus expected in sen, evidence, severity and status at detection |
+| exceptions | Physical findings at check time, stable exception_id per id and category, actual minus expected in sen, evidence, severity and status at detection |
+| report_exceptions | Complete findings for a report run_id, retaining the detection time of unchanged findings |
 | merchant_daily / channel_daily | payment count and gross by date and merchant / dbt-managed channel aggregate |
+
+Use `fact` filtered by business date for current matches. Filtering it by the most recent report ID would omit unchanged payments. Use `report_exceptions` and `report_refund_history` for [point-in-time queries](../runbooks/reconciliation.md).
 
 An OPEN detection remains part of its historical report. Absence from a new report indicates clearance. Recovery History compares the two snapshots. Gross discrepancy covers settlement differences only. Refund and ledger alerts are independent. The model expects one settlement per successful payment. The general ledger represents payment principal only.
 
@@ -69,7 +76,7 @@ Run `make demo`, then open the warehouse at `var/local/bank.db` under the defaul
 select f.id, f.expected as payment_sen, f.refund_due_sen, f.returned,
        f.returned - f.refund_due_sen as difference_sen,
        r.delivery_date, r.reference_id, r.kind, r.sen as instalment_sen
-from fact f left join report_refunds r using (business_date, run_id, id)
+from fact f left join report_refund_history r using (business_date, run_id, id)
 where f.business_date = date '2026-03-01' and f.id = '2026-03-01-0000202'
 order by r.reference_id;
 ```
@@ -83,8 +90,8 @@ Run `.venv/bin/python -m pytest -q -k 'refund or authorization or legacy_files o
 The payment ID is unique across payment dates. The input folder date is the delivery date of the refund file. Each return uses the original payment ID. Include later instalments in the daily snapshot or use the [standalone refund inbox](../runbooks/refunds.md). Both feeds participate in allocation. A standalone batch records zero expected new payments. Its report still includes existing payments for that date if present.
 
 1. Replace the incoming Silver partition or [apply versioned changes](../runbooks/refunds.md#incremental-refunds) to individual references. Reject a payment ID with multiple owners or an active reference with conflicting payment IDs, amounts or kinds. An identical reference on multiple dates counts once, using its earliest delivery date. When both feeds supply an identical reference on that date, new allocations prefer the daily source.
-2. [Allocate each reference](../../reconciliation/refunds.sql) to its payment if the purchase date is on or before the delivery date. An unknown or premature return stays an orphan on its delivery date. Backfilling the missing earlier payment automatically removes the orphan from the current delivery report and updates the payment report.
-3. Compare the old and new sets of references in both directions. A changed amount, deleted row or change of delivery date triggers a refresh. Unchanged replays preserve previous lineage without another automatic refresh. Each direct run still creates its own report.
+2. [Allocate changed references](../../reconciliation/refunds.sql) to its payment if the purchase date is on or before the delivery date. An unknown or premature return stays an orphan on its delivery date. Backfilling the missing earlier payment automatically removes the orphan from the current delivery report and updates the payment report.
+3. Compare previous and new allocations for candidate references in both directions. Recheck only affected transaction IDs on each date. A changed amount, deleted row or change of delivery date triggers a refresh. Unchanged replays preserve previous lineage without another automatic refresh. Each direct run still creates its own report.
 4. [Publish](../../reconciliation/publication.py) the incoming date and all affected dates together. Each refreshed date uses its committed Silver sources, including an empty payment set for a refund-only date, and gets a separate audit row with action `refund_refresh`. A failure rolls back all report and Silver changes. The initiating attempt remains in the audit as FAILED.
 
 A report reflects everything known at publication time. A shortfall immediately raises an exception, with no grace period. Later instalments can clear it or create an excess. The original approval stays authoritative. To change it, correct the original payment snapshot. To amend or withdraw a return, patch the **delivery** date and feed containing it or replace that feed's snapshot. A second identical delivery still counts if its first copy is removed. For conflicting copies, reconcile the source records before replay.
@@ -98,7 +105,7 @@ select a.started, a.action, a.state, r.problems, rr.delivery_date,
        rr.reference_id, rr.sen, f.checksum, x.trigger_batch
 from reports r
 join audit a on a.batch = r.run_id
-join report_refunds rr on rr.run_id = r.run_id
+join report_refund_history rr on rr.run_id = r.run_id
 join files f on f.batch = rr.delivery_run_id and f.source = 'refunds'
 left join refund_refreshes x on x.run_id = r.run_id
 where rr.id = '2026-03-31-0000202'

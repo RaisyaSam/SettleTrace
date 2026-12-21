@@ -76,6 +76,20 @@ A new standalone refund uses the existing `id`, `reference_id`, `sen` and `kind`
 
 [Try a one-sen correction](docs/runbooks/refunds.md#incremental-refunds) · [Version and recovery tests](tests/test_refund_delta.py)
 
+### How much work does a correction trigger?
+
+On a fresh run of **The RM0.00 Mystery**, the first recovery fixes two transactions. The second recovery verifies the same inputs and records another audit entry. Open **Financial Reconciliation → Reconciliation work** to see the IDs checked per report.
+
+| Run | IDs checked | Facts written | Open findings | Gross discrepancy |
+|---|---:|---:|---:|---:|
+| `make demo` | 10,000 | 10,000 | 2 | RM250.00 |
+| `make recover` | 2 | 2 | 0 | RM0.00 |
+| Repeat recovery | 0 | 0 | 0 | RM0.00 |
+
+A late refund can change an earlier payment. SettleTrace checks that payment against **all** its active receipts and adjusts the earlier day's totals. The original report remains available for investigation.
+
+[Reproduce the counts](docs/runbooks/reconciliation.md) · [Design decisions](docs/architecture/decisions.md#which-transactions-need-another-check) · [Full rebuild comparison](tests/test_incremental.py)
+
 ## Run the investigation
 
 Use Python 3.12, Make and macOS or Linux. The default object store requires Docker Compose. From the SettleTrace directory run
@@ -137,7 +151,8 @@ flowchart LR
   B --> C[Bronze · MinIO or filesystem]
   C --> D[DuckDB typed silver]
   D --> Q[Quarantine]
-  D --> E[SQL matching and gold facts]
+  D --> K[Changed transaction IDs]
+  K --> E[SQL matching and gold facts]
   D --> F[dbt incremental channels]
   E --> G[Streamlit investigation]
   H[Audit and manifests] --> G
@@ -146,7 +161,7 @@ flowchart LR
   I -. orchestrates .-> E
 ```
 
-The local engine uses a single writer and date replacement. File digests prevent duplicate object storage. Contract checks, a full outer join across payment systems and the gold report share a publication transaction. Independent audit records retain failures. Rebuild the dbt channel mart separately with make models. The dashboard reads committed DuckDB outputs directly.
+File digests prevent duplicate object storage. A single writer publishes validated Silver data, matches affected IDs across payment systems and updates Gold reports in one transaction. Independent audit records retain failures. Rebuild the dbt channel mart separately with make models. The dashboard reads committed DuckDB outputs directly.
 
 ```mermaid
 erDiagram
@@ -178,7 +193,7 @@ Full refresh won this small trial. The incremental query still scans for changed
 
 ## Limits and next experiments
 
-The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. The local engine scans active references and payment IDs to detect changes and rebuilds only the affected dates. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

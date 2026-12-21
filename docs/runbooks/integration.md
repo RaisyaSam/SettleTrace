@@ -19,6 +19,8 @@ The first build compiles the [MinIO server release](https://github.com/minio/min
 5. Send an incremental one-sen refund and verify the excess on the original payment. Withdraw that reference with version 2. Recover the version 1 batch after the inbox changes, verify a STALE decision and check that no extra refresh occurred. Backfill the second date, then recover the faulty first date by batch ID.
 6. Require six tasks each for daily, backfill and three recovery runs plus three tasks for each of three refund runs (39 tasks across eight runs), exactly 110,000 payment facts after replay, zero discrepancy after recovery and correct SHA-256 hashes for every object. For both dates verify that payment 202 retains two refund references returning exactly the approved 23,246 sen. Two nine-file daily snapshots, the standalone delivery, two incremental files and a corrected settlement should yield 22 objects.
 
+7. Verify [reconciliation work](reconciliation.md) across 13 reports. Two initial loads check 10,000 and 100,000 IDs. Four linked refreshes check one ID each, the settlement repair checks two, and six reports check zero. Exactly 109,996 facts retain the run ID of their initial load.
+
 The test uses Airflow's in-process DAG runner. It does not require a running scheduler or transmit notifications. For the scheduler UI see [deployment](deploy.md). Stop project services with `docker compose --profile scheduler down`. Volumes persist. Avoid deleting them when retaining audit evidence.
 
 ## Troubleshooting

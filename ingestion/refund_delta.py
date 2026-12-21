@@ -67,7 +67,9 @@ def apply_changes(db, day, batch):
     )
     if (
         db.sql("select 1 from patch where feed='DAILY' limit 1").fetchone()
-        and not db.sql("select 1 from payments limit 1").fetchone()
+        and not db.execute(
+            "select 1 from silver_payments where business_date=? limit 1", [day]
+        ).fetchone()
     ):
         raise ValueError("DAILY refund change requires an existing daily snapshot")
 
@@ -77,7 +79,7 @@ def apply_changes(db, day, batch):
         create temp table decisions as
         with previous as (
             select feed, reference_id, max(version) as last_version
-            from refund_changes where business_date=? group by feed,reference_id
+            from refund_changes semi join patch using(feed,reference_id) where business_date=? group by feed,reference_id
         )
         select p.* exclude(omitted_amount),
                case when p.version < h.last_version then 'STALE'

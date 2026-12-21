@@ -133,7 +133,27 @@ if "refund_refreshes" in tables:
         table(updates)
 if a.batch.iloc[0] != r.batch:
     st.warning("Latest attempt failed or is running. Showing last committed report.")
-issues = q("select * from exceptions where run_id=? order by id", r.batch)
+issue_table = "report_exceptions" if "report_exceptions" in tables else "exceptions"
+refund_table = (
+    "report_refund_history" if "report_refund_history" in tables else "report_refunds"
+)
+issues = q(f"select * from {issue_table} where run_id=? order by id", r.batch)
+if i == 2 and "reconciliation_runs" in tables:
+    runs = q(
+        """
+        select business_date, checked, upserts, removed
+        from reconciliation_runs where run_id=? or run_id in
+            (select run_id from refund_refreshes where trigger_batch=?)
+        order by business_date
+    """,
+        r.batch,
+        r.batch,
+    )
+    st.subheader("Reconciliation work")
+    table(runs)
+    st.caption(
+        "Checked counts distinct transaction IDs evaluated for each report. Replays with no changes check zero IDs."
+    )
 if i in [0, 2, 7] and not deltas.empty:
     st.subheader("Incremental refund history")
     table(
@@ -279,8 +299,8 @@ elif i in [4, 5]:
             if src == "refunds" and "report_refunds" in tables:
                 table(
                     q(
-                        """select delivery_date,reference_id,kind,sen,delivery_run_id
-                       from report_refunds where run_id=? and id=?
+                        f"""select delivery_date,reference_id,kind,sen,delivery_run_id
+                       from {refund_table} where run_id=? and id=?
                        order by delivery_date,reference_id""",
                         r.batch,
                         tx,
@@ -306,8 +326,8 @@ elif i in [4, 5]:
                 st.subheader("Refund delivery files")
                 table(
                     q(
-                        """select distinct delivery_date,f.batch,f.path,f.checksum
-                       from report_refunds rr join files f on rr.delivery_run_id=f.batch
+                        f"""select distinct delivery_date,f.batch,f.path,f.checksum
+                       from {refund_table} rr join files f on rr.delivery_run_id=f.batch
                        where rr.run_id=? and rr.id=? and f.source='refunds'
                        order by delivery_date""",
                         r.batch,

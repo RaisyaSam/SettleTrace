@@ -23,7 +23,9 @@ select batch,state,error,scenario from audit where day='2026-04-10' order by sta
 -- F
 select source,checksum,count(*) from files join audit using(batch) where day='2026-04-10' group by all;
 -- E
-select id,category,difference_sen,evidence from exceptions where business_date='2026-04-10';
+select id,category,difference_sen,evidence from report_exceptions
+where run_id = (select run_id from reconciliation_runs
+                where business_date='2026-04-10' order by revision desc limit 1);
 -- R
 select started,action,problems,discrepancy from reports join audit on batch=run_id where day='2026-04-10' order by started;
 ```

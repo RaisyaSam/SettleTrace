@@ -60,7 +60,7 @@ def check():
         assert (
             db.sql(
                 """select count(distinct delivery_date),sum(sen)
-               from report_refunds join refund_refreshes using(run_id)
+               from report_refund_history join refund_refreshes using(run_id)
                where id='2026-03-01-0000202'"""
             ).fetchone()
             == (2, 23246)
@@ -132,6 +132,32 @@ def check():
             == (2, 1)
         )
         assert db.sql("select count(*) from refund_refreshes").fetchone() == (4,)
+        # Four single-reference changes, two corrected settlements. A replay
+        # must neither rematch the other payments nor restamp their run IDs.
+        assert (
+            db.sql(
+                """
+            select checked,upserts,removed,count(*) from reconciliation_runs
+            group by 1,2,3 order by checked
+        """
+            ).fetchall()
+            == [
+                (0, 0, 0, 6),
+                (1, 1, 0, 4),
+                (2, 2, 0, 1),
+                (10000, 10000, 0, 1),
+                (100000, 100000, 0, 1),
+            ]
+        )
+        assert (
+            db.sql(
+                """
+            select count(*) from fact join reconciliation_runs using(run_id)
+            where revision=1
+        """
+            ).fetchone()
+            == (109996,)
+        )
         assert (
             db.sql(
                 "select discrepancy from reports join audit on run_id=batch where action='recover'"

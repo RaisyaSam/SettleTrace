@@ -1,149 +1,194 @@
-"""Publish the input day and any changed payment reports in the writer transaction."""
+"""Reconcile affected transaction keys inside the Silver publication transaction."""
 
+import hashlib
 import time
 import uuid
 from pathlib import Path
 
-from data_quality.contracts import contracts, column_type
-from ingestion.refund_delta import apply_changes
+from .sources import INPUTS, publish_sources
+from .state import history_views
 
 SQL = Path(__file__).parent
 
 
-def save(db, table, query, day, batch, *, history=False):
-    snapshot = f"select ?::date business_date, ?::varchar run_id,* from ({query})"
+def scope(db, day, sla, previous, rules_hash):
     db.execute(
-        f"create table if not exists {table} as {snapshot} limit 0", [day, batch]
+        """create or replace temp table scope as
+        select distinct id from dirty where business_date=?""",
+        [day],
     )
-    if not history:
-        db.execute(f"delete from {table} where business_date=?", [day])
-    db.execute(f"insert into {table} {snapshot}", [day, batch])
-
-
-def load_committed(db, day):
-    """Use the committed daily sources, including an empty schema on a cold start."""
-    for src, fields in contracts.items():
-        if src == "refunds":
-            continue
-        cols = fields.split()
-        if src == "payments":
-            cols.append("refund_due_sen")
-        schema = ",".join(f"{k} {column_type(k)}" for k in cols)
+    if not previous:
+        return
+    _, _, old_sla, old_hash = previous
+    if old_hash is not None and old_hash != rules_hash:
+        # A new rule can change every decision, including previously clean IDs.
         db.execute(
-            f"""create table if not exists silver_{src}
-                    (business_date date, run_id varchar, {schema})"""
-        )
-        db.execute(
-            f"""create or replace temp table {src} as
-                    select * exclude(business_date,run_id) from silver_{src}
-                    where business_date=?""",
+            "insert into scope select id from fact where business_date=? except select id from scope",
             [day],
         )
+    elif old_sla != sla:
+        # For pre-upgrade dates the recorded issue is the source of truth.
+        db.execute(
+            """
+            insert into scope
+            select f.id from fact f where f.business_date=? and f.expected is not null
+            and f.last_paid is not null and
+              (f.last_paid>f.event_at + ? * interval 1 hour) <>
+              (exists (select 1 from exceptions e where e.run_id=f.run_id
+                       and e.id=f.id and e.category='delayed settlement'))
+            except select id from scope
+        """,
+            [day, sla],
+        )
 
 
-def publish_sources(db, day, batch, refund_only, delta):
-    # Seed lineage for reports active at upgrade before replacing any delivery.
-    db.execute(
-        """
-        create table if not exists silver_refunds as
-            select null::date business_date,null::varchar run_id,* from refunds limit 0;
-        create table if not exists silver_refund_only as
-            select * from silver_refunds limit 0;
-        create table if not exists report_refunds as
-            select business_date,run_id,business_date delivery_date,run_id delivery_run_id,
-                   id,reference_id,sen,kind from silver_refunds;
-        create table if not exists refund_refreshes (
-            run_id varchar,trigger_batch varchar,source_batch varchar
-        )
+def contributions(db, facts, issues):
+    # Count an affected bank payment once, even if several controls fired.
+    return db.sql(
+        f"""
+        select count(expected),sum(expected),sum(payouts),
+               sum(actual-coalesce(expected,0)),sum(abs(actual-coalesce(expected,0))),
+               count(*) filter(where payouts=0 and expected is not null),
+               count(*) filter(where payouts>1),sum(n),
+               count(*) filter(where expected is not null and n>0)
+        from {facts} left join (select id,count(*) n from {issues} group by id) using(id)
     """
-    )
-    if refund_only:
-        load_committed(db, day)
-        if delta:
-            apply_changes(db, day, batch)
-        else:
-            save(db, "silver_refund_only", "select * from refunds", day, batch)
-    else:
-        for src in contracts:
-            save(db, "silver_" + src, "select * from " + src, day, batch)
-        save(
-            db,
-            "merchant_daily",
-            "select merchant_id,count(*) orders,sum(sen) gross from payments group by 1",
-            day,
-            batch,
+    ).fetchone()
+
+
+def reconcile(db, day, batch, revision, rules, sla):
+    for src in INPUTS:
+        db.execute(
+            f"""
+            create or replace temp table {src} as
+            select * exclude(business_date,run_id) from silver_{src}
+            semi join scope using(id) where business_date=?
+        """,
+            [day],
         )
     db.execute(
         """
-        create temp view deliveries as
-        select *,false is_supplement from silver_refunds
-        union all select *,true is_supplement from silver_refund_only
+        create or replace temp table receipts as
+        select * from active_refunds semi join scope using(id) where business_date=?
+    """,
+        [day],
+    )
+    db.execute(
+        """create or replace temp table refunds as
+                  select id,reference_id,sen,kind from receipts"""
+    )
+    db.execute(rules, {"sla": sla})
+    db.execute(
+        """
+        create table if not exists fact as select null::date business_date,
+            null::varchar run_id,* from matched limit 0;
+        create table if not exists exceptions as select null::date business_date,
+            null::varchar run_id,* from issues limit 0
     """
     )
-    if db.sql(
-        """
-        select 1 from silver_payments group by id having count(*)>1 limit 1
-    """
-    ).fetchone():
-        raise ValueError("ambiguous payment id across business dates")
-    if db.sql(
-        """
-        select 1 from deliveries group by reference_id
-        having count(distinct (id,sen,kind))>1 limit 1
-    """
-    ).fetchone():
-        raise ValueError("conflicting refund reference across business dates")
-    db.execute((SQL / "refunds.sql").read_text())
+    db.execute(
+        """create or replace temp table prior_facts as
+        select * from fact semi join scope using(id) where business_date=?""",
+        [day],
+    )
+    db.execute(
+        """create or replace temp table prior_issues as
+        select * from exceptions semi join prior_facts using(run_id,id)"""
+    )
+    before = contributions(db, "prior_facts", "prior_issues")
+    after = contributions(db, "matched", "issues")
+    difference = [(b or 0) - (a or 0) for a, b in zip(before, after)]
+    removed = db.sql(
+        "select count(*) from prior_facts anti join matched using(id)"
+    ).fetchone()[0]
+    upserts = db.sql("select count(*) from matched").fetchone()[0]
+
+    db.execute(
+        "delete from fact where business_date=? and id in (select id from scope)", [day]
+    )
+    db.execute("insert into fact select ?,?,* from matched", [day, batch])
+    db.execute("insert into exceptions select ?,?,* from issues", [day, batch])
+    db.execute(
+        """insert into report_refunds
+        select business_date,?,delivery_date,delivery_run_id,id,reference_id,sen,kind from receipts""",
+        [batch],
+    )
+    db.execute(
+        """update evidence_windows set end_rev=?
+        where business_date=? and end_rev is null and id in (select id from scope)""",
+        [revision, day],
+    )
+    db.execute(
+        """insert into evidence_windows
+        select ?,id,?,?,null from (select id from issues union select id from receipts)""",
+        [day, batch, revision],
+    )
+    return difference, upserts, removed
 
 
 def report(db, day, batch, sla):
-    db.execute(
+    rules = (SQL / "check.sql").read_text()
+    rules_hash = hashlib.sha256(rules.encode()).hexdigest()
+    previous = db.execute(
         """
-        create or replace temp table refunds as
-        select id,reference_id,sen,kind from allocations where business_date=?
+        select run_id,revision,sla_hours,rules_hash from reconciliation_runs
+        where business_date=? order by revision desc limit 1
     """,
         [day],
-    )
-    db.execute((SQL / "check.sql").read_text(), {"sla": sla})
-    save(db, "exceptions", "select * from issues", day, batch, history=True)
-    save(db, "fact", "select * from matched", day, batch)
+    ).fetchone()
+    revision = previous[1] + 1 if previous else 1
+    scope(db, day, sla, previous, rules_hash)
+    checked = db.sql("select count(*) from scope").fetchone()[0]
+    if (
+        checked
+        or not db.sql(
+            "select 1 from information_schema.tables where table_name='fact'"
+        ).fetchone()
+    ):
+        diff, upserts, removed = reconcile(db, day, batch, revision, rules, sla)
+    else:
+        diff, upserts, removed = [0] * 9, 0, 0
+
     db.execute(
-        """
-        insert into report_refunds
-        select business_date,?,delivery_date,delivery_run_id,id,reference_id,sen,kind
-        from allocations where business_date=?
-    """,
-        [batch, day],
+        """create table if not exists reports(
+        business_date date,run_id varchar,transactions bigint,gross hugeint,
+        settlements hugeint,net hugeint,discrepancy hugeint,missing bigint,
+        duplicates bigint,problems bigint,affected bigint,rejected bigint,latest timestamp)"""
+    )
+    prior = (
+        db.execute("select * from reports where run_id=?", [previous[0]]).fetchone()
+        if previous
+        else None
+    )
+    totals = [x + y for x, y in zip(prior[2:11] if prior else [0] * 9, diff)]
+    rejected = db.execute(
+        "select count(*) from quarantine where day=?", [day]
+    ).fetchone()[0]
+    incoming = db.execute(
+        "select latest from input_latest where business_date=?", [day]
+    ).fetchone()
+    latest = incoming[0] if incoming else (prior[-1] if prior else None)
+    db.execute(
+        "insert into reports values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [day, batch, *totals, rejected, latest],
     )
     db.execute(
-        "create or replace temp table rejects as select count(*) n from quarantine where day=?",
-        [day],
+        "insert into reconciliation_runs values (?,?,?,?,?,?,?,?)",
+        [day, batch, revision, sla, rules_hash, checked, upserts, removed],
     )
-    save(
-        db,
-        "reports",
-        """select count(expected) transactions,coalesce(sum(expected),0) gross,coalesce(sum(payouts),0) settlements,
-            coalesce(sum(actual-coalesce(expected,0)),0) net,coalesce(sum(abs(actual-coalesce(expected,0))),0) discrepancy,
-            count(*) filter (where payouts=0 and expected is not null) missing,
-            count(*) filter (where payouts>1) duplicates,
-            (select count(*) from issues) problems,
-            (select count(distinct id) from issues where id in (select id from payments)) affected,
-            (select n from rejects) rejected,max(event_at) latest from matched""",
-        day,
-        batch,
-        history=True,
-    )
+    history_views(db)
     return db.execute("select * from reports where run_id=?", [batch]).fetchone()
 
 
 def publish(db, day, batch, sla, *, refund_only=False, delta=False):
     publish_sources(db, day, batch, refund_only, delta)
+    db.execute((SQL / "refunds.sql").read_text())
     result = report(db, day, batch, sla)
     # Reuse the owner's committed source snapshot, never its mutable inbox.
     changed = db.execute(
         """
         select business_date,a.batch,a.expected_rows
-        from changed_dates join audit a on a.day=business_date
+        from (select distinct business_date from dirty) dates join audit a on a.day=business_date
         where business_date<>? and a.state in ('OK','REVIEW')
           and a.action<>'refund_refresh'
         qualify row_number() over(partition by business_date
@@ -155,7 +200,6 @@ def publish(db, day, batch, sla, *, refund_only=False, delta=False):
     for owner, source, expected_rows in changed:
         started = time.monotonic()
         run_id = uuid.uuid4().hex
-        load_committed(db, owner)
         refreshed = report(db, owner, run_id, sla)
         state = "REVIEW" if refreshed[9] or refreshed[11] else "OK"
         db.execute(
