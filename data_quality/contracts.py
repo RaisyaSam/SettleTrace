@@ -11,7 +11,18 @@ contracts = {
 }
 
 
-def stage(c, name, path, day):
+def column_type(k):
+    if (
+        k
+        in "account_id merchant_id sen signed_sen leg scale_digits refund_due_sen".split()
+    ):
+        return "bigint"
+    if k.endswith("_at"):
+        return "timestamp"
+    return "boolean" if k == "needs_refund" else "varchar"
+
+
+def stage(c, name, path, day, *, quarantine_source=None):
     raw = c.read_parquet(str(path), hive_partitioning=False)
     c.register("incoming", raw)
     cols = contracts[name].split()
@@ -19,15 +30,7 @@ def stage(c, name, path, day):
         raise ValueError("schema drift " + name)
     projection = []
     for k in cols:
-        typ = (
-            "bigint"
-            if k in "account_id merchant_id sen signed_sen leg scale_digits".split()
-            else (
-                "timestamp"
-                if k.endswith("_at")
-                else "boolean" if k == "needs_refund" else "varchar"
-            )
-        )
+        typ = column_type(k)
         # Do not let a fractional payout round to a matching whole sen.
         if name == "refunds" and k == "sen":
             projection.append(
@@ -76,7 +79,7 @@ def stage(c, name, path, day):
         invalid += " or kind not in ('REFUND','REVERSAL')"
     c.execute(
         f"insert into quarantine select ?,?,to_json(t) from typed t where {invalid}",
-        [day, name],
+        [day, quarantine_source or name],
     )
     c.execute(
         f"create temp table {name} as select distinct * from typed where not ({invalid})"

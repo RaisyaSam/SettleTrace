@@ -111,6 +111,13 @@ if r.action == "refund_refresh":
     link = q("select * from refund_refreshes where run_id=?", r.batch).iloc[0]
     source_batch = link.source_batch
     st.caption(f"Refunds updated automatically by delivery batch {link.trigger_batch}.")
+successful = a[a.state.isin(["OK", "REVIEW"])]
+daily = successful[~successful.action.isin(["refunds", "refund_refresh"])]
+deliveries = successful[successful.action == "refunds"]
+expected_rows = daily.expected_rows.iloc[0] if len(daily) else 0
+if len(daily):
+    source_batch = daily.batch.iloc[0]
+refund_batch = deliveries.batch.iloc[0] if len(deliveries) else source_batch
 if "refund_refreshes" in tables:
     updates = q(
         """select day::varchar as payment_date, state, problems
@@ -124,6 +131,28 @@ if "refund_refreshes" in tables:
 if a.batch.iloc[0] != r.batch:
     st.warning("Latest attempt failed or is running. Showing last committed report.")
 issues = q("select * from exceptions where run_id=? order by id", r.batch)
+if i in [0, 2] and not deliveries.empty:
+    incoming = q(
+        """select d.id,d.reference_id,d.kind,d.sen,p.business_date as payment_date
+           from silver_refund_only d left join silver_payments p
+             on p.id=d.id and p.business_date<=d.business_date
+           where d.business_date=? order by d.id,d.reference_id""",
+        day,
+    )
+    st.subheader("Standalone refund delivery")
+    cards(
+        Accepted_references=len(incoming),
+        Delivered=money(sum(map(int, incoming.sen))),
+        Unlinked_references=int(incoming.payment_date.isna().sum()),
+    )
+    st.caption(
+        "Delivery totals precede cross-file deduplication. Investigate the linked payment date for the reconciled total."
+    )
+    table(incoming)
+if i in [0, 2] and not r.transactions:
+    st.info("No payment snapshot for this delivery date.")
+    table(issues)
+    st.stop()
 if i in [0, 2]:
     cards(
         Payments=f"{r.transactions:,}",
@@ -167,15 +196,27 @@ elif i == 3:
     ).mins[0]
     cards(
         Rejected=r.rejected,
-        Payment_completeness=f"{100*r.transactions/r.expected_rows:.2f}%",
+        Payment_completeness=(
+            f"{100*r.transactions/expected_rows:.2f}%" if expected_rows else "—"
+        ),
         Ingestion_age=f"{age} min",
-        Quality_score=f"{100*r.transactions/(r.transactions+r.rejected):.2f}%",
+        Quality_score=(
+            f"{100*r.transactions/(r.transactions+r.rejected):.2f}%"
+            if r.transactions
+            else "—"
+        ),
     )
     st.caption(
         "Quality score uses accepted payments divided by accepted payments plus all quarantined records."
     )
     table(q("select * from quarantine where day=?", day))
-    table(q("select source,checksum,received from files where batch=?", source_batch))
+    table(
+        q(
+            "select source,checksum,received from files where batch in (?,?)",
+            source_batch,
+            refund_batch,
+        )
+    )
 elif i in [4, 5]:
     if i == 5:
         st.markdown(
@@ -240,7 +281,13 @@ elif i in [4, 5]:
                 )
             )
         if i == 5:
-            table(q("select * from files where batch=?", source_batch))
+            table(
+                q(
+                    "select * from files where batch in (?,?)",
+                    source_batch,
+                    refund_batch,
+                )
+            )
             if "report_refunds" in tables:
                 st.subheader("Refund delivery files")
                 table(
@@ -276,6 +323,9 @@ else:
         ]
     )
     st.caption("Amounts in sen. Failed attempts appear in Pipeline Health.")
-    if st.button("Recover selected date"):
+    if not deliveries.empty and st.button("Replay standalone refunds"):
+        p.main("refunds", day)
+        st.rerun()
+    if len(daily) and st.button("Recover selected date"):
         p.main("recover", day)
         st.rerun()

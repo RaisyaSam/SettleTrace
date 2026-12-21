@@ -40,7 +40,7 @@ def check():
             execution_date=datetime(2026, 5, number, tzinfo=timezone.utc), run_conf=conf
         )
         assert run.state == DagRunState.SUCCESS
-        assert len(run.get_task_instances()) == 6
+        assert len(run.get_task_instances()) == (3 if mode == "refunds" else 6)
         assert all(t.state == "success" for t in run.get_task_instances())
 
     day = "2026-03-01"
@@ -48,6 +48,8 @@ def check():
     p.prepare(day, 10000, mystery=True)
     p.prepare(later, 100000)
     defer_instalment(p.inbox(day), p.inbox(later), day)
+    solo = "2026-03-03"
+    defer_instalment(p.inbox(later), p.refund_inbox(solo), later, refund_only=True)
     broken = p.run(day, "demo", n=10000)
     assert broken[5:10] == (0, 25000, 1, 1, 3)
     execute("daily", 1, day=later)
@@ -63,11 +65,45 @@ def check():
             ).fetchone()
             == (2, 23246)
         )
-    execute("backfill", 2, day="2026-03-02")
+    execute("refunds", 4, day=solo)
+    assert not p.inbox(solo).exists()
+    with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert (
+            db.sql(
+                """
+            select source,transactions,problems from files join audit using(batch)
+            join reports on run_id=batch where action='refunds'
+        """
+            ).fetchall()
+            == [("refunds", 0, 0)]
+        )
+        assert (
+            db.sql(
+                """
+            select a.day::varchar,a.state from refund_refreshes x join audit a on x.run_id=a.batch
+            join audit t on x.trigger_batch=t.batch where t.action='refunds'
+        """
+            ).fetchall()
+            == [(later, "OK")]
+        )
+        refund_batch = db.sql(
+            "select batch from audit where action='refunds'"
+        ).fetchone()[0]
+    execute("recover", 5, batch=refund_batch)
+    assert not p.inbox(solo).exists()
+    execute("backfill", 2, day=later)
     execute("recover", 3, batch=broken[1])
     with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
         assert db.sql("select count(*) from fact").fetchone()[0] == 110000
-        assert db.sql("select count(*) from audit where state='OK'").fetchone()[0] == 3
+        assert db.sql("select count(*) from audit where state='OK'").fetchone()[0] == 5
+        assert (
+            db.sql(
+                """select count(*),count(distinct checksum) from files join audit using(batch)
+                         where action='refunds' and source='refunds'"""
+            ).fetchone()
+            == (2, 1)
+        )
+        assert db.sql("select count(*) from refund_refreshes").fetchone() == (2,)
         assert (
             db.sql(
                 "select discrepancy from reports join audit on run_id=batch where action='recover'"
@@ -86,11 +122,11 @@ def check():
             ]
         )
         objects = client.list_objects_v2(Bucket=bucket)["Contents"]
-        assert len(objects) == 19, len(objects)
+        assert len(objects) == 20, len(objects)
         for obj in objects:
             body = client.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
             assert hashlib.sha256(body).hexdigest() == Path(obj["Key"]).stem
-    print("PASS: 3 DAG runs, 18 tasks, 19 verified objects, 110000 payments")
+    print("PASS: 5 DAG runs, 27 tasks, 20 verified objects, 110000 payments")
 
 
 if __name__ == "__main__":

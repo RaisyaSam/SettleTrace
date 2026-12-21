@@ -51,6 +51,19 @@ ST_ENV=refund-demo STORE=file make dashboard
 
 Select **2026-03-31 → Data Lineage** and search for `2026-03-31-0000202`. Compare both delivery dates, references and file checksums. **Recovery History** shows the first report and the automatic refresh. [How corrections and backfills work](docs/architecture/model.md#cross-date-refunds) · [Allocation SQL](reconciliation/refunds.sql) · [Regression tests](tests/test_cross_date.py)
 
+### What if only the refund file arrives?
+
+A refund can arrive on a day with no new payments. SettleTrace accepts a single Parquet file, checks it against the daily feed and updates affected payment reports. The month-end example below delivers the second RM116.23 without creating an April payment, settlement or ledger entry.
+
+```sh
+make refund-only-demo
+ST_ENV=refund-only-demo STORE=file make dashboard
+```
+
+Open **1 April → Executive Overview** for the delivery, then **31 March → Data Lineage** for the matched payment. To ingest your own synthetic delivery after setup, put `refunds.parquet` in `var/local/refunds/2026-04-01/` and run `make refunds DAY=2026-04-01`. Each file replaces that date's standalone refunds. Include every reference you want to keep for that date.
+
+[File contract and recovery guide](docs/runbooks/refunds.md) · [Regression tests](tests/test_refund_only.py)
+
 ## Run the investigation
 
 Use Python 3.12, Make and macOS or Linux. The default object store requires Docker Compose. From the SettleTrace directory run
@@ -63,7 +76,7 @@ make models
 make dashboard
 ```
 
-To verify MinIO and Airflow together, run `make integration` after setup. This builds both images, runs the three DAGs and checks object contents against the warehouse. The first MinIO build compiles a pinned source release and can take several minutes. See the [Docker verification guide](docs/runbooks/integration.md).
+To verify MinIO and Airflow together, run `make integration` after setup. This builds both images, runs all four DAGs and checks object contents against the warehouse. The first MinIO build compiles a pinned source release and can take several minutes. See the [Docker verification guide](docs/runbooks/integration.md).
 
 For the verified laptop path without Docker, use the filesystem backend in the same shell.
 
@@ -108,6 +121,7 @@ Python and Faker produce 100,000 successful payments per standard date across Du
 ```mermaid
 flowchart LR
   A[Python and Faker] --> B[Parquet deliveries]
+  S[Standalone refunds] --> C
   B --> C[Bronze · MinIO or filesystem]
   C --> D[DuckDB typed silver]
   D --> Q[Quarantine]
@@ -152,7 +166,7 @@ Full refresh won this small trial. The incremental query still scans for changed
 
 ## Limits and next experiments
 
-The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Each delivery date still needs a full source snapshot. The local engine scans active references and payment IDs to detect changes and rebuilds only the affected dates. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds use a separate per-date snapshot. Each new file for a date supersedes the previous standalone file for that date. The local engine scans active references and payment IDs to detect changes and rebuilds only the affected dates. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

@@ -64,14 +64,18 @@ def generate(folder, day, n=100000, mystery=False):
             ).write_parquet(str(folder / "settlements.parquet"))
 
 
-def defer_instalment(source, destination, payment_day):
+def defer_instalment(source, destination, payment_day, *, refund_only=False):
     """Move payment 202's second reference between generated delivery snapshots."""
     first = source / "refunds.parquet"
     later = destination / "refunds.parquet"
     ref = f"R2-{payment_day}-0000202"
     with duckdb.connect() as db:
         db.read_parquet(str(first)).create("original")
-        db.read_parquet(str(later)).create("delivery")
+        if refund_only:
+            destination.mkdir(parents=True, exist_ok=True)
+            db.execute("create table delivery as select * from original limit 0")
+        else:
+            db.read_parquet(str(later)).create("delivery")
         row = db.execute(
             "select * from original where reference_id=?", [ref]
         ).fetchone()

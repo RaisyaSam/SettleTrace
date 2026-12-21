@@ -1,6 +1,6 @@
 # Build and verification checklist
 
-Use the README quick start. Verification below describes this workstation. Only checked rows have local runtime evidence for their primary path.
+Use the README quick start. Verification below describes this workstation. Only checked rows have local runtime evidence for their primary path. The original three-DAG results below predate standalone refunds. See the [current four-DAG checks](runbooks/integration.md) and [refund-only verification](runbooks/refunds.md).
 
 - [x] 1 · Repository layout, configuration and [publication boundary](architecture/decisions.md). Inspect the Makefile and run make setup.
 - [x] 2 · Deterministic inputs. Run make demo and check the exact total and two RM125 rows with tests/test_bank.py. Three 100,000-payment dates also ran.

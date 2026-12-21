@@ -2,8 +2,8 @@
 -- earliest delivery for lineage, independent of the order batches arrived.
 create temp table allocations as
 with receipts as (
-    select * from silver_refunds
-    qualify row_number() over(partition by reference_id order by business_date)=1
+    select * from deliveries
+    qualify row_number() over(partition by reference_id order by business_date,is_supplement)=1
 )
 select coalesce(p.business_date,r.business_date) business_date,
        r.business_date delivery_date,r.run_id delivery_run_id,

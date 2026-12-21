@@ -18,8 +18,41 @@ def inbox(day):
     return ROOT / "input" / date.fromisoformat(day).isoformat()
 
 
+def refund_inbox(day):
+    return ROOT / "refunds" / date.fromisoformat(day).isoformat()
+
+
+def validate_daily(db, n, scenario):
+    count = db.execute("select count(*) from payments").fetchone()[0]
+    if not count:
+        raise ValueError("empty payments")
+    if count < n * 0.9:
+        raise ValueError("volume drop")
+    if db.execute(
+        """select 1 from payments left join accounts using(account_id) left join merchants using(merchant_id)
+    left join reference using(channel,currency) where city is null or merchant_name is null or scale_digits is distinct from 2 limit 1"""
+    ).fetchone():
+        raise ValueError("broken reference")
+    if scenario == "partial":
+        raise RuntimeError("interrupted after silver")
+    if scenario == "watermark":
+        cutoff = db.execute("select max(event_at) from payments").fetchone()[0]
+        if (
+            db.execute(
+                "select count(*) from payments where event_at>?", [cutoff]
+            ).fetchone()[0]
+            != count
+        ):
+            raise ValueError("watermark omitted rows")
+
+
 def run(day, action="pipeline", scenario="", n=100000, folder=None):
-    folder = folder or inbox(day)
+    refund_only = action == "refunds"
+    if refund_only:
+        folder = folder or refund_inbox(day)
+        n = 0
+    else:
+        folder = folder or inbox(day)
     ROOT.mkdir(exist_ok=True, parents=True)
     batch = uuid.uuid4().hex
     start = time.monotonic()
@@ -49,7 +82,7 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
 
             try:
                 paths = {}
-                for name in contracts:
+                for name in ("refunds",) if refund_only else contracts:
                     p = folder / (name + ".parquet")
                     if (
                         action == "recover"
@@ -64,30 +97,20 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
                         [batch, name, str(dest), digest],
                     )
                 sql("begin")
-                sql("delete from quarantine where day=?", [day])
+                sql(
+                    "delete from quarantine where day=? and (source='refund_only')=?",
+                    [day, refund_only],
+                )
                 for name, path in paths.items():
-                    stage(c, name, path, day)
-                count = sql("select count(*) from payments").fetchone()[0]
-                if not count:
-                    raise ValueError("empty payments")
-                if count < n * 0.9:
-                    raise ValueError("volume drop")
-                if sql(
-                    """select 1 from payments left join accounts using(account_id) left join merchants using(merchant_id)
-                left join reference using(channel,currency) where city is null or merchant_name is null or scale_digits is distinct from 2 limit 1"""
-                ).fetchone():
-                    raise ValueError("broken reference")
-                if scenario == "partial":
-                    raise RuntimeError("interrupted after silver")
-                if scenario == "watermark":
-                    cutoff = sql("select max(event_at) from payments").fetchone()[0]
-                    if (
-                        sql(
-                            "select count(*) from payments where event_at>?", [cutoff]
-                        ).fetchone()[0]
-                        != count
-                    ):
-                        raise ValueError("watermark omitted rows")
+                    stage(
+                        c,
+                        name,
+                        path,
+                        day,
+                        quarantine_source="refund_only" if refund_only else name,
+                    )
+                if not refund_only:
+                    validate_daily(c, n, scenario)
                 # Backfill old snapshots once, atomically with the first new publication.
                 legacy = sql(
                     """select table_name from information_schema.columns
@@ -102,7 +125,13 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
                         f"then {principal} when not needs_refund then 0 end"
                     )
 
-                result = publish(c, day, batch, int(os.getenv("SLA_HOURS", "48")))
+                result = publish(
+                    c,
+                    day,
+                    batch,
+                    int(os.getenv("SLA_HOURS", "48")),
+                    refund_only=refund_only,
+                )
                 sql(
                     """create or replace view dim_account as with changes as (
                 select * from silver_accounts qualify lag(city||alias) over(partition by account_id order by business_date) is distinct from city||alias)
@@ -172,24 +201,44 @@ def simulate(day, scenario, n=100000):
     return run(day, "simulate", scenario, n, target)
 
 
+def recovery_target(day, batch=None):
+    if batch:
+        with duckdb.connect(str(ROOT / "bank.db"), read_only=True) as c:
+            row = c.execute(
+                "select day,expected_rows,action from audit where batch=?", [batch]
+            ).fetchone()
+        if row is None:
+            raise ValueError("unknown recovery batch")
+        day, expected, prior_action = str(row[0]), row[1], row[2]
+        if prior_action == "refunds" or (
+            prior_action == "refund_refresh" and expected == 0
+        ):
+            return day, "refunds"
+        if expected != int((inbox(day) / "count").read_text()):
+            raise ValueError("restore original input size first")
+    elif (
+        not (inbox(day) / "count").exists()
+        and (refund_inbox(day) / "refunds.parquet").exists()
+    ):
+        return day, "refunds"
+    return day, "recover"
+
+
 def main(action, day=DAY):
     if action == "demo":
         prepare(day, 10000, True)
         return run(day, "demo", n=10000)
+    if action == "refunds":
+        return run(day, "refunds")
     n = int(os.getenv("ROWS", "100000"))
     if action == "generate":
         return prepare(day, n)
     if action == "simulate-incident":
         return simulate(day, os.getenv("INCIDENT", "amount"), n)
-    if action == "recover" and os.getenv("BATCH"):
-        with duckdb.connect(str(ROOT / "bank.db"), read_only=True) as c:
-            day, expected = c.execute(
-                "select day,expected_rows from audit where batch=?",
-                [os.environ["BATCH"]],
-            ).fetchone()
-            day = str(day)
-        if expected != int((inbox(day) / "count").read_text()):
-            raise ValueError("restore original input size first")
+    if action == "recover":
+        day, mode = recovery_target(day, os.getenv("BATCH"))
+        if mode == "refunds":
+            return run(day, mode)
     if action == "recover" and (inbox(day) / "corrected.parquet").exists():
         import shutil
 

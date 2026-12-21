@@ -49,28 +49,28 @@ def workflow(mode):
                 .in_timezone("Asia/Kuala_Lumpur")
                 .to_date_string()
             )
-            if mode == "recover" and conf.get("batch"):
-                with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as c:
-                    day = str(
-                        c.execute(
-                            "select day from audit where batch=?", [conf["batch"]]
-                        ).fetchone()[0]
-                    )
             p.inbox(day)
-            return day
+            action = "refunds" if mode == "refunds" else "pipeline"
+            if mode == "recover":
+                day, action = p.recovery_target(day, conf.get("batch"))
+            return {"day": day, "action": action}
 
         @task
-        def create_sources(day):
+        def create_sources(target):
             import pipeline as p
 
-            if mode != "recover" and not (p.inbox(day) / "count").exists():
+            day = target["day"]
+            if target["action"] == "pipeline" and not (p.inbox(day) / "count").exists():
                 p.prepare(day, 100000)
-            return day
+            return target
 
         @task
-        def ingest(day, settlement):
+        def ingest(target, settlement):
             import pipeline as p
 
+            if target["action"] == "refunds":
+                return
+            day = target["day"]
             for src in p.contracts:
                 if (src == "settlements") == settlement:
                     p.archive(
@@ -78,10 +78,10 @@ def workflow(mode):
                     )
 
         @task
-        def transform_validate_reconcile(day):
+        def transform_validate_reconcile(target):
             import pipeline as p
 
-            return p.main("recover" if mode == "recover" else "pipeline", day)[1]
+            return p.main(target["action"], target["day"])[1]
 
         @task
         def exception_report(batch):
@@ -96,10 +96,13 @@ def workflow(mode):
                     [batch, batch],
                 ).fetchall()
 
-        day = create_sources(business_date())
-        batch = transform_validate_reconcile(day)
-        ingest.override(task_id="transaction_ingestion")(day, False) >> batch
-        ingest.override(task_id="settlement_ingestion")(day, True) >> batch
+        target = business_date()
+        if mode != "refunds":
+            target = create_sources(target)
+        batch = transform_validate_reconcile(target)
+        if mode != "refunds":
+            ingest.override(task_id="transaction_ingestion")(target, False) >> batch
+            ingest.override(task_id="settlement_ingestion")(target, True) >> batch
         exception_report(batch)
 
     return flow()
@@ -108,3 +111,4 @@ def workflow(mode):
 daily = workflow("daily")
 backfill = workflow("backfill")
 recover = workflow("recover")
+refunds = workflow("refunds")
