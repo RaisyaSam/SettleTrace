@@ -24,7 +24,19 @@ The sum of absolute differences is **RM250.00**. This measures gross exposure ac
 
 ### What if the ledger balances too?
 
-A debit of RM100 and a credit of −RM100 balance perfectly. For an RM125 payment, the ledger still understates the principal by RM25. SettleTrace checks the direction of each leg and compares the posted amount with the payment. It also checks whether a refund was due and whether the full amount was returned. [See the rules and how to recover](docs/architecture/model.md#ledger-and-refund-controls).
+A debit of RM100 and a credit of −RM100 balance perfectly. For an RM125 payment, the ledger still understates the principal by RM25. SettleTrace checks the direction of each leg and compares the posted amount with the payment. Refunds have their own control because a customer can be owed only part of the purchase price.
+
+### Two refunds or one duplicate?
+
+In the demo, search for **`2026-03-01-0000202`** in **Exception Investigation**. The customer paid RM697.38. The bank approved RM232.46, returned as two equal instalments with different references. Both count.
+
+| Return records | Total returned | Difference from approval | Result |
+|---|---:|---:|---|
+| RM116.23 + RM116.23 | RM232.46 | RM0.00 | Matched |
+| Only the first instalment | RM116.23 | −RM116.23 | Refund amount mismatch |
+| Both plus a new RM116.23 reference | RM348.69 | +RM116.23 | Double refund |
+
+An identical delivery of an existing reference counts once. The payment and settlement remain RM697.38 throughout. [Inspect the contract, SQL example and recovery steps](docs/architecture/model.md#partial-refunds).
 
 ## Run the investigation
 
@@ -125,7 +137,7 @@ Full refresh won this small trial. The incremental query still scans for changed
 
 ## Limits and next experiments
 
-The system assumes complete daily snapshots, one payout per successful payment and full refunds. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references against one cumulative approval. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

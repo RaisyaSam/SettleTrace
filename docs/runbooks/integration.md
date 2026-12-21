@@ -15,7 +15,7 @@ The first build compiles the [MinIO server release](https://github.com/minio/min
 1. Start MinIO bound to loopback ports 9000 and 9001 and verify the development bucket is accessible.
 2. Build Airflow 2.10.5, migrate a temporary metadata database and import all DAGs. Use a separate temporary warehouse and a new test bucket.
 3. Generate the faulty 10,000-payment date. Execute daily processing and historical backfill for a 100,000-payment date. Select the faulty date by its original batch ID and run recovery.
-4. Require six successful tasks per DAG, exactly 110,000 payment facts after replay, zero discrepancy after recovery and correct SHA-256 hashes for every object. Nine files per date plus one corrected settlement should yield nineteen objects.
+4. Require six successful tasks per DAG, exactly 110,000 payment facts after replay, zero discrepancy after recovery and correct SHA-256 hashes for every object. For both dates verify that payment 202 retains two refund references returning exactly the approved 23,246 sen. Nine files per date plus one corrected settlement should yield nineteen objects.
 
 The test uses Airflow's in-process DAG runner. It does not require a running scheduler or transmit notifications. For the scheduler UI see [deployment](deploy.md). Stop project services with `docker compose --profile scheduler down`. Volumes persist. Avoid deleting them when retaining audit evidence.
 

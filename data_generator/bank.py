@@ -1,6 +1,5 @@
 from faker import Faker
 import duckdb
-from pathlib import Path
 
 
 def generate(folder, day, n=100000, mystery=False):
@@ -26,17 +25,31 @@ def generate(folder, day, n=100000, mystery=False):
         ['DuitNow','FPX','Card','QR'][1+i%4] channel,
         case when i<=2 then 12500 when i*7919%90000=12400 then 12501 else 100+i*7919%90000 end sen,
         'MYR' currency,'SUCCESS' status,date '{day}' + (i%86400)*interval 1 second event_at,
-        i>2 and i%101=0 needs_refund from range(1,{n+1}) t(i)"""
+        i>2 and i%101=0 needs_refund,
+        case when i%606 in (202,404) then sen//3 end refund_due_sen,
+        i%606=202 split_refund
+        from range(1,{n+1}) t(i)"""
         )
         models = {
             "accounts": "select * from accounts",
-            "payments": "select * from payments",
+            "payments": "select * exclude (split_refund) from payments",
             "merchants": "select i merchant_id,'Kedai '||i merchant_name from range(80) t(i)",
             "reference": "select distinct channel,currency,2 scale_digits from payments",
             "merchant_sales": "select id, merchant_id,sen from payments",
             "gateway": "select id,sen,status from payments",
             "ledger": "select id,leg,sen*leg signed_sen from payments cross join (values (1),(-1)) l(leg)",
-            "refunds": "select id,'R'||id as reference_id,sen,if(account_id%2=0,'REFUND','REVERSAL') kind from payments where needs_refund",
+            # In each group of six returns, split one partial into two distinct references.
+            "refunds": """
+                with due as (
+                    select id, coalesce(refund_due_sen,sen) authorized,
+                           if(account_id%2=0,'REFUND','REVERSAL') kind,
+                           if(split_refund,refund_due_sen//2,0) second_sen
+                    from payments where needs_refund
+                )
+                select id,'R'||id as reference_id,authorized-second_sen sen,kind from due
+                union all
+                select id,'R2-'||id,second_sen,kind from due where second_sen>0
+            """,
             "settlements": "select id,'S'||id as reference_id,sen,event_at+interval 1 day settled_at from payments",
         }
         for name, q in models.items():

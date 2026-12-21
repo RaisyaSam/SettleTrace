@@ -169,6 +169,28 @@ elif i in [4, 5]:
     chosen = st.selectbox("Flagged payment", ids) if ids else ""
     tx = st.text_input("Search transaction ID", key="lookup").strip() or chosen
     if tx:
+        refund = q(
+            """select * replace (coalesce(returned,0)::bigint as returned,
+                                 coalesce(refunds,0) as refunds)
+               from fact where business_date=? and id=? and expected is not null
+               and (needs_refund or refunds>0)""",
+            day,
+            tx,
+        )
+        if not refund.empty:
+            row = refund.iloc[0]
+            # Old warehouses can still be opened before the first upgraded run.
+            due = int(
+                row.get("refund_due_sen", row.expected if row.needs_refund else 0)
+            )
+            returned = int(row.returned)
+            st.subheader("Refund reconciliation")
+            cards(
+                Approved=money(due),
+                Returned=money(returned),
+                Difference=money(returned - due),
+                References=int(row.refunds),
+            )
         table(
             issues[issues.id == tx][
                 ["category", "expected_sen", "actual_sen", "difference_sen", "evidence"]

@@ -92,6 +92,20 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
                     {"sla": int(os.getenv("SLA_HOURS", "48"))},
                 )
 
+                # Backfill old snapshots once, atomically with the first new publication.
+                legacy = sql(
+                    """select table_name from information_schema.columns
+                    where table_schema='main' and table_name in ('silver_payments','fact')
+                    group by table_name having countif(column_name='refund_due_sen')=0"""
+                ).fetchall()
+                for (table,) in legacy:
+                    principal = "sen" if table == "silver_payments" else "expected"
+                    sql(f"alter table {table} add column refund_due_sen bigint")
+                    sql(
+                        f"update {table} set refund_due_sen=case when needs_refund "
+                        f"then {principal} when not needs_refund then 0 end"
+                    )
+
                 def save(table, query, history=False):
                     q = f"select date '{day}' business_date,'{batch}' run_id,* from ({query})"
                     sql(f"create table if not exists {table} as {q} limit 0")

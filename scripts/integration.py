@@ -57,6 +57,17 @@ def check():
             ).fetchone()[0]
             == 0
         )
+        # Daily, backfill and recovered dates must retain both parts exactly once.
+        assert (
+            db.sql(
+                """select business_date, refund_due_sen, refunds, returned
+               from fact where id like '%-0000202' order by business_date"""
+            ).fetchall()
+            == [
+                (datetime(2026, 3, day_number).date(), 23246, 2, 23246)
+                for day_number in (1, 2)
+            ]
+        )
         objects = client.list_objects_v2(Bucket=bucket)["Contents"]
         assert len(objects) == 19, len(objects)
         for obj in objects:

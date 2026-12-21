@@ -196,3 +196,158 @@ def test_independent_alerts_and_recovery():
         assert "debit_sen=10000" in evidence["ledger amount mismatch"]
         assert "credit_sen=-10000" in evidence["ledger amount mismatch"]
         assert "returned_sen=1" in evidence["refund amount mismatch"]
+
+
+@pytest.mark.parametrize(
+    "due,returns,category",
+    [
+        (1, [("REFUND", 1)], None),
+        (5000, [("REFUND", 5000)], None),
+        (5000, [("REFUND", 2500), ("REFUND", 2500)], None),
+        (12500, [("REFUND", 1), ("REFUND", 12499)], None),
+        (5000, [], "missing refund"),
+        (5000, [("REFUND", 4999)], "refund amount mismatch"),
+        (5000, [("REFUND", 5001)], "refund amount mismatch"),
+        (5000, [("REFUND", 1000), ("REFUND", 3999)], "refund amount mismatch"),
+        (5000, [("REFUND", 1000), ("REFUND", 4001)], "double refund"),
+        (5000, [("REFUND", 5000), ("REFUND", 5000)], "double refund"),
+        (5000, [("REVERSAL", 5000)], "invalid reversal"),
+        (12500, [("REFUND", 2500), ("REVERSAL", 10000)], "double refund"),
+        (12500, [("REVERSAL", 6000), ("REVERSAL", 6500)], "double refund"),
+    ],
+)
+def test_authorized_refund(due, returns, category):
+    p.prepare(p.DAY, 10)
+    tx = f"{p.DAY}-0000001"
+    edit_source(
+        "payments",
+        f"update src set needs_refund=true, refund_due_sen={due} where id='{tx}'",
+    )
+    for i, (kind, sen) in enumerate(returns):
+        edit_source("refunds", f"insert into src values ('{tx}','r{i}',{sen},'{kind}')")
+    result = p.main("pipeline")
+    actual = sum(amount for _, amount in returns)
+    failures = int(category is not None)
+    assert result[5:12] == (0, 0, 0, 0, failures, failures, 0)
+    with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert db.execute(
+            "select expected,refund_due_sen,coalesce(returned,0) from fact where id=?",
+            [tx],
+        ).fetchall() == [(12500, due, actual)]
+        rows = db.sql(
+            "select id,category,source_system,severity,expected_sen,actual_sen,"
+            "difference_sen,evidence from exceptions"
+        ).fetchall()
+        if category:
+            assert [row[:-1] for row in rows] == [
+                (tx, category, "refunds", "HIGH", due, actual, actual - due)
+            ]
+            assert f"refund_due_sen={due}," in rows[0][-1]
+            assert f"refunds={len(returns)}," in rows[0][-1]
+        else:
+            assert not rows
+
+
+def test_split_refund_replay_and_correction():
+    p.prepare(p.DAY, 500)
+    tx = f"{p.DAY}-0000202"
+    clean = p.main("pipeline")
+    assert clean[5:12] == (0,) * 7
+    with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert db.execute(
+            "select expected,refund_due_sen,refunds,returned from fact where id=?",
+            [tx],
+        ).fetchone() == (69738, 23246, 2, 23246)
+    edit_source("refunds", f"insert into src select * from src where id='{tx}'")
+    assert p.main("pipeline")[2:] == clean[2:]
+    edit_source("refunds", f"delete from src where id='{tx}' and reference_id='R{tx}'")
+    bad = p.main("pipeline")
+    assert bad[5:12] == (0, 0, 0, 0, 1, 1, 0)
+    p.prepare(p.DAY, 500)
+    for _ in range(2):
+        assert p.main("recover")[2:] == clean[2:]
+    with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert db.execute(
+            "select category,expected_sen,actual_sen,difference_sen from exceptions "
+            "where run_id=? and id=?",
+            [bad[1], tx],
+        ).fetchall() == [("refund amount mismatch", 23246, 11623, -11623)]
+        assert db.execute(
+            "select count(*),sum(sen) from silver_refunds where id=?", [tx]
+        ).fetchone() == (2, 23246)
+
+
+@pytest.mark.parametrize(
+    "required,amount",
+    [
+        (True, "0"),
+        (True, "-1"),
+        (True, "12501"),
+        (True, "1.5"),
+        (True, "abc"),
+        (False, "1"),
+    ],
+)
+def test_bad_authorization_blocks_publication(required, amount):
+    p.prepare(p.DAY, 10)
+    clean = p.main("pipeline")
+    edit_source(
+        "payments",
+        "alter table src alter refund_due_sen type varchar; "
+        f"update src set needs_refund={required},refund_due_sen='{amount}' "
+        "where id like '%0000001'",
+    )
+    with pytest.raises(ValueError, match="refund_due_sen"):
+        p.main("pipeline")
+    with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert db.sql("select distinct run_id from fact").fetchall() == [(clean[1],)]
+        assert db.sql("select count(*) from audit where state='FAILED'").fetchone() == (
+            1,
+        )
+
+
+def test_legacy_files_and_warehouse_upgrade():
+    # A pre-upgrade day has a full reversal and no partial authorizations.
+    p.prepare(p.DAY, 101)
+    edit_source("payments", "alter table src drop column refund_due_sen")
+    before = p.main("pipeline")
+    assert before[5:12] == (0,) * 7
+    with duckdb.connect(str(p.ROOT / "bank.db")) as db:
+        for table in ("silver_payments", "fact"):
+            db.execute(f"alter table {table} drop column refund_due_sen")
+
+    other = "2026-04-02"
+    p.prepare(other, 500)
+    assert p.main("pipeline", other)[5:12] == (0,) * 7
+    with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        for table in ("silver_payments", "fact"):
+            assert db.execute(
+                f"select count(*),countif(refund_due_sen=0),sum(refund_due_sen) "
+                f"from {table} where run_id=?",
+                [before[1]],
+            ).fetchone() == (101, 100, 79919)
+        assert db.sql(
+            "select refunds,refund_due_sen,returned from fact where id like '%0000404'"
+        ).fetchone() == (1, 16458, 16458)
+    assert p.main("recover")[2:] == before[2:]
+
+
+def test_invalid_returns_and_conflicting_reference():
+    p.prepare(p.DAY, 500)
+    tx = f"{p.DAY}-0000202"
+    edit_source(
+        "refunds",
+        "alter table src alter sen type varchar; "
+        f"update src set sen='11622.9' where reference_id='R{tx}'; "
+        f"insert into src values ('{tx}','bad','11623','UNKNOWN')",
+    )
+    result = p.main("pipeline")
+    assert result[9:12] == (1, 1, 2)
+    with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert db.sql("select category,actual_sen from exceptions").fetchall() == [
+            ("refund amount mismatch", 11623)
+        ]
+    p.prepare(p.DAY, 500)
+    edit_source("refunds", f"insert into src values ('{tx}','R{tx}',1,'REFUND')")
+    with pytest.raises(ValueError, match="ambiguous key refunds"):
+        p.main("pipeline")
