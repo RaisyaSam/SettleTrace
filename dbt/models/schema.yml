@@ -13,6 +13,10 @@ sources:
                   arguments:
                     to: source('bank','silver_accounts')
                     field: account_id
+      - name: payment_revisions
+        columns:
+          - name: business_date
+            data_tests: [unique, not_null]
       - name: silver_accounts
       - name: files
         config:

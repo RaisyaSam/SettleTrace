@@ -14,6 +14,8 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | silver_ledger | id and leg (+1 debit, −1 credit), signed_sen |
 | silver_refunds | Daily feed's delivery-date snapshot of reference_id, payment id, positive sen and kind (REFUND or REVERSAL) |
 | silver_refund_only | Independently replaceable delivery-date snapshot with the same columns as silver_refunds |
+| transaction_changes | Decision per distinct change in a committed batch. business_date, run_id, source, record_key, version, operation, normalized JSON payload and outcome (APPLIED, STALE or REPLAY) |
+| payment_revisions | One run_id per business_date with a payment snapshot. Advances on full replacement or a material payment change, including deletion |
 | refund_changes | Per-run incremental decisions with business_date, run_id, feed, reference_id, id, version, operation, sen, kind and outcome (APPLIED, STALE or REPLAY) |
 | active_refunds | One current allocation per reference_id with owner business_date and id, delivery_date, delivery_run_id, sen and kind |
 | reconciliation_runs | Per-date revision and run_id, sla_hours, rules_hash, distinct IDs checked, fact upserts and removed facts |
@@ -27,6 +29,8 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | exceptions | Physical findings at check time, stable exception_id per id and category, actual minus expected in sen, evidence, severity and status at detection |
 | report_exceptions | Complete findings for a report run_id, retaining the detection time of unchanged findings |
 | merchant_daily / channel_daily | payment count and gross by date and merchant / dbt-managed channel aggregate |
+
+For [transaction changes](../runbooks/transactions.md), `record_key` is the payment ID for payments and gateway, the reference ID for settlements and `id:leg` for ledger entries. The current Silver row's `run_id` identifies its last material write. Join to `files` by batch and source. Rows on a single date can originate in several batches. The channel mart uses the date's `payment_revisions.run_id` for all channels. Merchant totals use their last contributing update.
 
 Use `fact` filtered by business date for current matches. Filtering it by the most recent report ID would omit unchanged payments. Use `report_exceptions` and `report_refund_history` for [point-in-time queries](../runbooks/reconciliation.md).
 

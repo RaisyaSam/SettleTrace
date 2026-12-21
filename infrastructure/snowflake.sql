@@ -9,3 +9,6 @@ create or replace view silver_accounts as
 select $1:account_id::number account_id from @exports/silver_accounts.parquet;
 create or replace view files as
 select $1:received::timestamp_tz received from @exports/files.parquet;
+create or replace view payment_revisions as
+select $1:business_date::date business_date,$1:run_id::varchar run_id
+from @exports/payment_revisions.parquet;

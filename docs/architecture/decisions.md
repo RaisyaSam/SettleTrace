@@ -1,7 +1,15 @@
 # Publication boundary
-Each feed supports full replacement by delivery date in Malaysia local time. Refunds also support incremental changes. The nine-source daily feed and the standalone refund feed have separate replacement boundaries. Each source version has a content address. A run binds those addresses to a date and attempt ID. Keep history outside the active marts. Publish facts and exceptions together in one DuckDB transaction under a single writer lock. Readers see the last committed result after failure. This trades intra-day latency for simple correction semantics. Never use the event high-water mark alone to exclude corrections.
+Each feed supports full replacement by delivery date in Malaysia local time. Refunds and the four transaction feeds also support incremental changes. The nine-source daily feed and the standalone refund feed have separate replacement boundaries. Each source version has a content address. A run binds those addresses to a date and attempt ID. Keep history outside the active marts. Publish facts and exceptions together in one DuckDB transaction under a single writer lock. Readers see the last committed result after failure. This trades intra-day latency for simple correction semantics. Never use the event high-water mark alone to exclude corrections.
 
 Use integer sen throughout. Compare cardinality and sums independently per payment before rolling up. Distinct payout references for one payment survive deduplication. A replay of identical source bytes reuses storage while still creating audit evidence.
+
+## Why keep separate source and report revisions?
+
+An upstream correction can affect a single ledger leg or move a settlement reference between two transactions. [Transaction ingestion](../../ingestion/transaction_delta.py) validates each version against its date, source and natural key. It compares the incoming records against the matching Silver rows. Only actual differences are removed or inserted. Version decisions persist even for an unchanged row or a delete of an absent key. The archived file list commits together before validation so a failed submission remains traceable. Publication of all changed sources and derived reports is atomic.
+
+A row's source run ID identifies its original file. It cannot identify the current version of a whole date, especially when the only change is a deletion. The first publication after upgrading seeds `payment_revisions` from existing daily payments. Each subsequent payment change advances the date revision. [dbt](../../dbt/models/channel_daily.sql) rebuilds every channel for changed dates. Merchant aggregates refresh only for the old and new merchants involved. The payment gate still checks total count and latest event time on the affected date. This design reduces writes while retaining date-level validation.
+
+A daily snapshot remains authoritative. Keep the producer's version sequence monotonic across snapshot replacements. Full snapshots do not carry per-record versions, so the consumer cannot detect a previously unseen higher version issued against an obsolete snapshot.
 
 ## Which transactions need another check?
 

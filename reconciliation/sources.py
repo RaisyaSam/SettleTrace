@@ -2,6 +2,7 @@
 
 from data_quality.contracts import contracts
 from ingestion.refund_delta import apply_changes
+from ingestion import transaction_delta
 from .state import initialize
 
 # Inputs used by the matching rules. Exclude unrelated account/dimension changes.
@@ -39,9 +40,16 @@ def snapshot_diff(db, day, table, src, columns, key):
     )
 
 
-def publish_sources(db, day, batch, refund_only, delta):
+def publish_sources(db, day, batch, refund_only, delta, transaction_paths):
     initialize(db)
-    if delta:
+    # Before row-level writes, all payments on a date shared a single run ID.
+    db.execute(
+        """create table if not exists payment_revisions as
+                  select distinct business_date,run_id from silver_payments"""
+    )
+    if transaction_paths:
+        transaction_delta.apply(db, day, batch, transaction_paths, INPUTS)
+    elif delta:
         apply_changes(db, day, batch)
         db.execute(
             "insert into changed_refs select reference_id from decisions where outcome='APPLIED'"
@@ -52,7 +60,9 @@ def publish_sources(db, day, batch, refund_only, delta):
             db, day, table, "refunds", "id,reference_id,sen,kind", "reference_id"
         )
         replace(db, table, "select * from refunds", day, batch)
-    if not refund_only:
+    if not refund_only and not transaction_paths:
+        db.execute("delete from payment_revisions where business_date=?", [day])
+        db.execute("insert into payment_revisions values (?,?)", [day, batch])
         db.execute(
             "insert into input_latest select ?,max(event_at) from payments", [day]
         )
@@ -69,9 +79,6 @@ def publish_sources(db, day, batch, refund_only, delta):
         """,
             [day],
         )
-        db.execute(
-            "insert into changed_refs select reference_id from deliveries semi join owners_changed using(id)"
-        )
         for src in contracts:
             if src != "refunds":
                 replace(db, "silver_" + src, "select * from " + src, day, batch)
@@ -85,6 +92,10 @@ def publish_sources(db, day, batch, refund_only, delta):
             "select merchant_id,count(*),sum(sen) from payments group by 1",
             day,
             batch,
+        )
+    if not refund_only:
+        db.execute(
+            "insert into changed_refs select reference_id from deliveries semi join owners_changed using(id)"
         )
         if db.sql(
             """

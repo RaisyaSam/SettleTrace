@@ -113,10 +113,13 @@ if r.action == "refund_refresh":
     st.caption(f"Refunds updated automatically by delivery batch {link.trigger_batch}.")
 successful = a[a.state.isin(["OK", "REVIEW"])]
 daily = successful[
-    ~successful.action.isin(["refunds", "refund-delta", "refund_refresh"])
+    ~successful.action.isin(
+        ["refunds", "refund-delta", "refund_refresh", "transaction-delta"]
+    )
 ]
 deliveries = successful[successful.action.isin(["refunds", "refund-delta"])]
 deltas = successful[successful.action == "refund-delta"]
+transactions = successful[successful.action == "transaction-delta"]
 expected_rows = daily.expected_rows.iloc[0] if len(daily) else 0
 if len(daily):
     source_batch = daily.batch.iloc[0]
@@ -153,6 +156,17 @@ if i == 2 and "reconciliation_runs" in tables:
     table(runs)
     st.caption(
         "Checked counts distinct transaction IDs evaluated for each report. Replays with no changes check zero IDs."
+    )
+if i in [2, 7] and not transactions.empty:
+    st.subheader("Incremental transaction history")
+    table(
+        q(
+            """select a.started,c.source,c.record_key,c.version,c.operation,
+                    c.outcome,c.run_id
+               from transaction_changes c join audit a on a.batch=c.run_id
+               where c.business_date=? order by a.started desc,c.source,c.record_key""",
+            day,
+        )
     )
 if i in [0, 2, 7] and not deltas.empty:
     st.subheader("Incremental refund history")
@@ -309,7 +323,7 @@ elif i in [4, 5]:
                 continue
             table(
                 q(
-                    f"select * exclude(run_id,business_date) from silver_{src} where business_date=? and id=?",
+                    f"select * exclude(business_date) from silver_{src} where business_date=? and id=?",
                     day,
                     tx,
                 )
@@ -322,6 +336,21 @@ elif i in [4, 5]:
                     refund_batch,
                 )
             )
+            if not transactions.empty:
+                st.subheader("Incremental source files for this transaction")
+                table(
+                    q(
+                        """select f.source,f.batch,f.checksum,f.received from files f
+                    join audit a using(batch) where a.action='transaction-delta'
+                    and (f.source,f.batch) in (
+                        select 'payments',run_id from silver_payments where business_date=? and id=?
+                        union all select 'settlements',run_id from silver_settlements where business_date=? and id=?
+                        union all select 'gateway',run_id from silver_gateway where business_date=? and id=?
+                        union all select 'ledger',run_id from silver_ledger where business_date=? and id=?
+                    )""",
+                        *([day, tx] * 4),
+                    )
+                )
             if "report_refunds" in tables:
                 st.subheader("Refund delivery files")
                 table(
@@ -357,6 +386,13 @@ else:
         ]
     )
     st.caption("Amounts in sen. Failed attempts appear in Pipeline Health.")
+    if not transactions.empty:
+        st.caption(
+            "Full date recovery replaces transaction changes with the daily files. Replay the archived change batch to preserve the current snapshot."
+        )
+        if st.button("Replay latest archived transaction changes"):
+            p.main("transaction-delta", day, replay_batch=transactions.batch.iloc[0])
+            st.rerun()
     if not deltas.empty and st.button("Replay latest archived refund changes"):
         p.main("refund-delta", day, replay_batch=deltas.batch.iloc[0])
         st.rerun()

@@ -76,6 +76,19 @@ A new standalone refund uses the existing `id`, `reference_id`, `sen` and `kind`
 
 [Try a one-sen correction](docs/runbooks/refunds.md#incremental-refunds) · [Version and recovery tests](tests/test_refund_delta.py)
 
+### Correct a transaction across four feeds
+
+After the first daily load, send just the records that changed. Put one or more of `payments.parquet`, `settlements.parquet`, `gateway.parquet` and `ledger.parquet` under `var/local/transactions/2026-03-02/`. Each row carries a version. An explicit `DELETE` removes one key. A bad file rolls back all four feeds together.
+
+```sh
+make transaction-delta DAY=2026-03-02
+make models
+```
+
+In the [worked example](docs/runbooks/transactions.md), five changes across four feeds produce three findings on one transaction. A correction clears all three. Replaying the earlier batch leaves the corrected rows intact.
+
+[File contracts and recovery](docs/runbooks/transactions.md#submit-a-batch) · [Regression tests](tests/test_transaction_delta.py) · [Airflow DAGs](airflow/dags/settletrace.py)
+
 ### How much work does a correction trigger?
 
 On a fresh run of **The RM0.00 Mystery**, the first recovery fixes two transactions. The second recovery verifies the same inputs and records another audit entry. Open **Financial Reconciliation → Reconciliation work** to see the IDs checked per report.
@@ -102,7 +115,7 @@ make models
 make dashboard
 ```
 
-To verify MinIO and Airflow together, run `make integration` after setup. This builds both images, runs all four DAGs and checks object contents against the warehouse. The first MinIO build compiles a pinned source release and can take several minutes. See the [Docker verification guide](docs/runbooks/integration.md).
+To verify MinIO and Airflow together, run `make integration` after setup. This builds both images, runs all five DAGs and checks object contents against the warehouse. The first MinIO build compiles a pinned source release and can take several minutes. See the [Docker verification guide](docs/runbooks/integration.md).
 
 For the verified laptop path without Docker, use the filesystem backend in the same shell.
 
@@ -148,6 +161,7 @@ Python and Faker produce 100,000 successful payments per standard date across Du
 flowchart LR
   A[Python and Faker] --> B[Parquet deliveries]
   S[Standalone refunds] --> C
+  T[Versioned transaction changes] --> C
   B --> C[Bronze · MinIO or filesystem]
   C --> D[DuckDB typed silver]
   D --> Q[Quarantine]
@@ -182,18 +196,18 @@ erDiagram
 
 ## What did incremental loading buy us?
 
-One local macOS arm64 run with Python 3.12, DuckDB 1.4.4 and three 100,000-payment dates. The benchmark rebuilds the channel mart, republishes one date, times two dbt CLI invocations including startup and compares every output row.
+Historical baseline before the transaction change feed, from one local macOS arm64 run with Python 3.12, DuckDB 1.4.4 and three 100,000-payment dates. The benchmark rebuilds the channel mart, republishes one date, times two dbt CLI invocations including startup and compares every output row.
 
 | dbt operation | Wall time |
 |---|---:|
 | Incremental, one changed date | 2.634 s |
 | Full refresh, three dates | 2.478 s |
 
-Full refresh won this small trial. The incremental query still scans for changed run IDs. Run `make benchmark` to reproduce on your machine. These timings exclude generation, ingestion and network storage. They do not predict cloud performance.
+Full refresh won this small trial. The current model uses a separate revision per payment date so mixed source batches and deletions refresh correctly. Run `make benchmark` to measure the current implementation. These timings exclude generation, ingestion and network storage. They do not predict cloud performance.
 
 ## Limits and next experiments
 
-The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+The four transaction feeds require a daily baseline before changes can be applied. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

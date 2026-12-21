@@ -180,8 +180,10 @@ def report(db, day, batch, sla):
     return db.execute("select * from reports where run_id=?", [batch]).fetchone()
 
 
-def publish(db, day, batch, sla, *, refund_only=False, delta=False):
-    publish_sources(db, day, batch, refund_only, delta)
+def publish(
+    db, day, batch, sla, *, refund_only=False, delta=False, transaction_paths=None
+):
+    publish_sources(db, day, batch, refund_only, delta, transaction_paths)
     db.execute((SQL / "refunds.sql").read_text())
     result = report(db, day, batch, sla)
     # Reuse the owner's committed source snapshot, never its mutable inbox.

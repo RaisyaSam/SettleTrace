@@ -52,6 +52,8 @@ def workflow(mode):
             p.inbox(day)
             action = "pipeline"
             replay_batch = None
+            if mode == "transactions":
+                action = "transaction-delta"
             if mode == "refunds":
                 delivery = conf.get("mode", "snapshot")
                 if delivery not in ("snapshot", "delta"):
@@ -74,7 +76,7 @@ def workflow(mode):
         def ingest(target, settlement):
             import pipeline as p
 
-            if target["action"] in ("refunds", "refund-delta"):
+            if target["action"] in ("refunds", "refund-delta", "transaction-delta"):
                 return
             day = target["day"]
             for src in p.contracts:
@@ -105,10 +107,10 @@ def workflow(mode):
                 ).fetchall()
 
         target = business_date()
-        if mode != "refunds":
+        if mode not in ("refunds", "transactions"):
             target = create_sources(target)
         batch = transform_validate_reconcile(target)
-        if mode != "refunds":
+        if mode not in ("refunds", "transactions"):
             ingest.override(task_id="transaction_ingestion")(target, False) >> batch
             ingest.override(task_id="settlement_ingestion")(target, True) >> batch
         exception_report(batch)
@@ -120,3 +122,4 @@ daily = workflow("daily")
 backfill = workflow("backfill")
 recover = workflow("recover")
 refunds = workflow("refunds")
+transactions = workflow("transactions")

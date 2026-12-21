@@ -12,6 +12,7 @@ from airflow.utils.state import DagRunState
 
 import pipeline as p
 from data_generator.bank import defer_instalment
+from scripts.transaction_example import write_changes
 
 
 def check():
@@ -40,7 +41,9 @@ def check():
             execution_date=datetime(2026, 5, number, tzinfo=timezone.utc), run_conf=conf
         )
         assert run.state == DagRunState.SUCCESS
-        assert len(run.get_task_instances()) == (3 if workflow == "refunds" else 6)
+        assert len(run.get_task_instances()) == (
+            3 if workflow in ("refunds", "transactions") else 6
+        )
         assert all(t.state == "success" for t in run.get_task_instances())
 
     day = "2026-03-01"
@@ -175,12 +178,45 @@ def check():
                 for day_number in (1, 2)
             ]
         )
+    write_changes(later, 1)
+    execute("transactions", 9, day=later)
+    with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        batch, checked, problems, affected = db.sql(
+            """
+            select run_id,checked,problems,affected from reconciliation_runs
+            join reports using(run_id) join audit on batch=run_id
+            where action='transaction-delta'
+        """
+        ).fetchone()
+        assert (checked, problems, affected) == (1, 3, 1)
+    write_changes(later, 2, correct=True)
+    execute("transactions", 10, day=later)
+    execute("recover", 11, batch=batch)
+    with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        assert (
+            db.sql(
+                """select checked,problems,discrepancy from reconciliation_runs
+            join reports using(run_id) join audit on batch=run_id
+            where action='transaction-delta' order by revision"""
+            ).fetchall()
+            == [(1, 3, 1), (1, 0, 0), (0, 0, 0)]
+        )
+        assert db.sql(
+            """select outcome,count(*) from transaction_changes group by 1 order by 1"""
+        ).fetchall() == [("APPLIED", 10), ("STALE", 5)]
+        assert (
+            db.sql(
+                """select source,count(*),count(distinct checksum) from files join audit using(batch)
+        where action='transaction-delta' group by 1 order by 1"""
+            ).fetchall()
+            == [(src, 3, 2) for src in ("gateway", "ledger", "payments", "settlements")]
+        )
         objects = client.list_objects_v2(Bucket=bucket)["Contents"]
-        assert len(objects) == 22, len(objects)
+        assert len(objects) == 30, len(objects)
         for obj in objects:
             body = client.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
             assert hashlib.sha256(body).hexdigest() == Path(obj["Key"]).stem
-    print("PASS: 8 DAG runs, 39 tasks, 22 verified objects, 110000 payments")
+    print("PASS: 11 DAG runs, 51 tasks, 30 verified objects, 110000 payments")
 
 
 if __name__ == "__main__":
