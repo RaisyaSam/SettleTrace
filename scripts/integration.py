@@ -93,11 +93,11 @@ def check():
     assert not p.inbox(solo).exists()
     # Submit an extra sen, withdraw just that reference, then replay the old
     # archived patch through recovery after the inbox has changed.
-    patch = p.refund_inbox(solo) / "changes.parquet"
+    change_file = p.refund_inbox(solo) / "changes.parquet"
     with p.duckdb.connect() as db:
         db.sql(
             """select '2026-03-02-0000202' id,'extra' reference_id,1 sen,'REFUND' kind"""
-        ).write_parquet(str(patch))
+        ).write_parquet(str(change_file))
     execute("refunds", 6, day=solo, mode="delta")
     with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
         original = db.sql("select run_id from refund_changes").fetchone()[0]
@@ -112,7 +112,7 @@ def check():
         db.sql(
             """select '2026-03-02-0000202' id,'extra' reference_id,null::bigint sen,
                          null::varchar kind,2 as version,'DELETE' as operation"""
-        ).write_parquet(str(patch))
+        ).write_parquet(str(change_file))
     execute("refunds", 7, day=solo, mode="delta")
     execute("recover", 8, batch=original)
     assert not p.inbox(solo).exists()
