@@ -10,7 +10,7 @@ Use the README quick start. Verification below describes this workstation. Only 
 - [x] 6 · Airflow 2.10.5 imported all three DAGs. All 18 tasks completed against live MinIO with make integration. The callback test mocks HTTP delivery and checks retry configuration. No external notification was sent.
 - [x] 7 · All ten parameterized incident exercises and recovery checks passed. See incidents/README.md. SQL and Pytest implement the data checks directly to keep one rule engine.
 - [x] 8 · All eight Streamlit pages passed AppTest navigation. Two pages were captured using Chrome. For new screenshots install Playwright in the virtual environment, have Chrome available and run .venv/bin/python scripts/capture.py against a running demo.
-- [ ] 9 · All 20 Pytest tests passed locally. CI now exercises Docker integration. Hosted GitHub Actions requires a push. Optional Snowflake and AWS paths remain untested.
+- [x] 9 · Local Pytest covers reconciliation, replay and dashboard navigation. The [hosted workflow](https://github.com/RaisyaSam/SettleTrace/actions/workflows/validate.yml) runs these tests, dbt and Docker integration. Optional Snowflake and AWS paths remain untested.
 - [x] 10 · README, banner, screenshots, incident playbook, benchmark and recording plan included. Review the MIT license choice before publishing.
 
 A separate Airflow standalone scheduler run on Colima completed the 2026-03-05 backfill with 100,000 payments, zero exceptions and zero net discrepancy. The scheduler test used an isolated ST_ENV. Both the initial integration run and a repeat using cached images passed.

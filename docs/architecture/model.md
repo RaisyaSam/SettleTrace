@@ -20,3 +20,22 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | merchant_daily / channel_daily | payment count and gross by date and merchant / dbt-managed channel aggregate |
 
 An OPEN detection remains part of its historical report. Absence from a new report indicates clearance. Recovery History compares the two snapshots. Gross discrepancy covers settlement differences only. Refund and ledger alerts are independent. The model assumes full refunds and one expected payout per successful payment. The general ledger represents payment principal only.
+
+## Ledger and refund controls
+
+For each payment, inspect all ledger rows together and aggregate refund references separately before joining. A balanced pair can still post the wrong principal. The match checks the sign attached to each leg label, then compares the debit with the payment once. For two offsetting entries, the credit must be its exact negative.
+
+| Source | First applicable condition | Exception |
+|---|---|---|
+| Ledger | No entries | missing ledger |
+| Ledger | Any nonzero balance or a nonempty set other than two entries | unbalanced ledger |
+| Ledger | Balanced pair without a positive +1 debit and negative −1 credit | invalid ledger direction |
+| Ledger | Correctly directed pair with the wrong principal | ledger amount mismatch |
+| Refunds | Any return when none was due | unexpected refund |
+| Refunds | A return was due but none arrived | missing refund |
+| Refunds | More than one distinct return when one was due | double refund |
+| Refunds | One required refund or reversal differs from the payment | refund amount mismatch |
+
+The existing staging rules quarantine invalid source values and reject conflicting keys before matching. A missing signed leg in a malformed pair is reported as zero with “missing” in the evidence. A misdirected pair reports the first invalid signed leg, checking debit first. Partial refunds are outside this model.
+
+Ledger and refund controls can both flag one payment. This yields two exceptions and one affected payment, with no change to settlement exposure. Correct the relevant source files before recovery. Replaying unchanged inputs must retain the alerts. Previous runs remain available by run ID. Reprocess a historical date to apply these rules to a new report.

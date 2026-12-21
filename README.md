@@ -22,6 +22,10 @@ The sum of absolute differences is **RM250.00**. This measures gross exposure ac
 
 ![SettleTrace dashboard showing two settlement exceptions despite a zero net difference](screenshots/overview.png)
 
+### What if the ledger balances too?
+
+A debit of RM100 and a credit of −RM100 balance perfectly. For an RM125 payment, the ledger still understates the principal by RM25. SettleTrace checks the direction of each leg and compares the posted amount with the payment. It also checks whether a refund was due and whether the full amount was returned. [See the rules and how to recover](docs/architecture/model.md#ledger-and-refund-controls).
+
 ## Run the investigation
 
 Use Python 3.12, Make and macOS or Linux. The default object store requires Docker Compose. From the SettleTrace directory run
