@@ -112,8 +112,11 @@ if r.action == "refund_refresh":
     source_batch = link.source_batch
     st.caption(f"Refunds updated automatically by delivery batch {link.trigger_batch}.")
 successful = a[a.state.isin(["OK", "REVIEW"])]
-daily = successful[~successful.action.isin(["refunds", "refund_refresh"])]
-deliveries = successful[successful.action == "refunds"]
+daily = successful[
+    ~successful.action.isin(["refunds", "refund-delta", "refund_refresh"])
+]
+deliveries = successful[successful.action.isin(["refunds", "refund-delta"])]
+deltas = successful[successful.action == "refund-delta"]
 expected_rows = daily.expected_rows.iloc[0] if len(daily) else 0
 if len(daily):
     source_batch = daily.batch.iloc[0]
@@ -131,6 +134,17 @@ if "refund_refreshes" in tables:
 if a.batch.iloc[0] != r.batch:
     st.warning("Latest attempt failed or is running. Showing last committed report.")
 issues = q("select * from exceptions where run_id=? order by id", r.batch)
+if i in [0, 2, 7] and not deltas.empty:
+    st.subheader("Incremental refund history")
+    table(
+        q(
+            """select a.started,c.reference_id,c.id,c.feed,c.version,c.operation,
+                  c.sen,c.outcome,c.run_id
+           from refund_changes c join audit a on a.batch=c.run_id
+           where c.business_date=? order by a.started desc,c.reference_id""",
+            day,
+        )
+    )
 if i in [0, 2] and not deliveries.empty:
     incoming = q(
         """select d.id,d.reference_id,d.kind,d.sen,p.business_date as payment_date
@@ -323,7 +337,14 @@ else:
         ]
     )
     st.caption("Amounts in sen. Failed attempts appear in Pipeline Health.")
-    if not deliveries.empty and st.button("Replay standalone refunds"):
+    if not deltas.empty and st.button("Replay latest archived refund changes"):
+        p.main("refund-delta", day, replay_batch=deltas.batch.iloc[0])
+        st.rerun()
+    if (
+        not deliveries.empty
+        and deliveries.action.iloc[0] == "refunds"
+        and st.button("Replay standalone refunds")
+    ):
         p.main("refunds", day)
         st.rerun()
     if len(daily) and st.button("Recover selected date"):

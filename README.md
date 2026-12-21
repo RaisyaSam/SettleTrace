@@ -60,9 +60,21 @@ make refund-only-demo
 ST_ENV=refund-only-demo STORE=file make dashboard
 ```
 
-Open **1 April → Executive Overview** for the delivery, then **31 March → Data Lineage** for the matched payment. To ingest your own synthetic delivery after setup, put `refunds.parquet` in `var/local/refunds/2026-04-01/` and run `make refunds DAY=2026-04-01`. Each file replaces that date's standalone refunds. Include every reference you want to keep for that date.
+Open **1 April → Executive Overview** for the delivery, then **31 March → Data Lineage** for the matched payment. To ingest your own synthetic delivery after setup, put `refunds.parquet` in `var/local/refunds/2026-04-01/` and run `make refunds DAY=2026-04-01`. This command replaces the standalone snapshot for that date. For a smaller update, use the incremental command below.
 
 [File contract and recovery guide](docs/runbooks/refunds.md) · [Regression tests](tests/test_refund_only.py)
+
+### Change one refund
+
+Put only the new or changed references in `var/local/refunds/2026-04-01/changes.parquet` and run
+
+```sh
+make refund-delta DAY=2026-04-01
+```
+
+A new standalone refund uses the existing `id`, `reference_id`, `sen` and `kind` columns. Use increasing versions for corrections and an explicit `DELETE` to withdraw a reference. Omitted rows keep their original amounts and source batches. A delayed replay cannot reinstate a withdrawn refund.
+
+[Try a one-sen correction](docs/runbooks/refunds.md#incremental-refunds) · [Version and recovery tests](tests/test_refund_delta.py)
 
 ## Run the investigation
 
@@ -166,7 +178,7 @@ Full refresh won this small trial. The incremental query still scans for changed
 
 ## Limits and next experiments
 
-The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds use a separate per-date snapshot. Each new file for a date supersedes the previous standalone file for that date. The local engine scans active references and payment IDs to detect changes and rebuilds only the affected dates. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+The system assumes complete daily snapshots and one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. The local engine scans active references and payment IDs to detect changes and rebuilds only the affected dates. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

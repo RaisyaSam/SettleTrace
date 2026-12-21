@@ -14,6 +14,7 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | silver_ledger | id and leg (+1 debit, −1 credit), signed_sen |
 | silver_refunds | Daily feed's delivery-date snapshot of reference_id, payment id, positive sen and kind (REFUND or REVERSAL) |
 | silver_refund_only | Independently replaceable delivery-date snapshot with the same columns as silver_refunds |
+| refund_changes | Per-run incremental decisions with business_date, run_id, feed, reference_id, id, version, operation, sen, kind and outcome (APPLIED, STALE or REPLAY) |
 | report_refunds | One counted reference per report run, with report business_date, payment id, delivery_date, delivery_run_id, reference_id, sen and kind |
 | refund_refreshes | One automatic report run_id linked to the trigger_batch and the payment date's source_batch |
 | quarantine | current date, source, typed payload after conversion. Consult bronze for original values |
@@ -81,12 +82,12 @@ Run `.venv/bin/python -m pytest -q -k 'refund or authorization or legacy_files o
 
 The payment ID is unique across payment dates. The input folder date is the delivery date of the refund file. Each return uses the original payment ID. Include later instalments in the daily snapshot or use the [standalone refund inbox](../runbooks/refunds.md). Both feeds participate in allocation. A standalone batch records zero expected new payments. Its report still includes existing payments for that date if present.
 
-1. Replace the incoming Silver partition. Reject a payment ID with multiple owners or an active reference with conflicting payment IDs, amounts or kinds. An identical reference on multiple dates counts once, using its earliest delivery date. When both feeds supply an identical reference on that date, new allocations prefer the daily source.
+1. Replace the incoming Silver partition or [apply versioned changes](../runbooks/refunds.md#incremental-refunds) to individual references. Reject a payment ID with multiple owners or an active reference with conflicting payment IDs, amounts or kinds. An identical reference on multiple dates counts once, using its earliest delivery date. When both feeds supply an identical reference on that date, new allocations prefer the daily source.
 2. [Allocate each reference](../../reconciliation/refunds.sql) to its payment if the purchase date is on or before the delivery date. An unknown or premature return stays an orphan on its delivery date. Backfilling the missing earlier payment automatically removes the orphan from the current delivery report and updates the payment report.
 3. Compare the old and new sets of references in both directions. A changed amount, deleted row or change of delivery date triggers a refresh. Unchanged replays preserve previous lineage without another automatic refresh. Each direct run still creates its own report.
 4. [Publish](../../reconciliation/publication.py) the incoming date and all affected dates together. Each refreshed date uses its committed Silver sources, including an empty payment set for a refund-only date, and gets a separate audit row with action `refund_refresh`. A failure rolls back all report and Silver changes. The initiating attempt remains in the audit as FAILED.
 
-A report reflects everything known at publication time. A shortfall immediately raises an exception, with no grace period. Later instalments can clear it or create an excess. The original approval stays authoritative. To change it, correct the original payment snapshot. To amend or withdraw a return, replace the **delivery** snapshot containing it and reprocess that day. A second identical delivery still counts if its first copy is removed. For conflicting copies, reconcile the source records before replay.
+A report reflects everything known at publication time. A shortfall immediately raises an exception, with no grace period. Later instalments can clear it or create an excess. The original approval stays authoritative. To change it, correct the original payment snapshot. To amend or withdraw a return, patch the **delivery** date and feed containing it or replace that feed's snapshot. A second identical delivery still counts if its first copy is removed. For conflicting copies, reconcile the source records before replay.
 
 ### Follow a month-end correction
 

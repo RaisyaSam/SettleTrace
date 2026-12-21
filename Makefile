@@ -6,7 +6,7 @@ setup:
 storage:
 	docker compose up -d minio
 	$(PY) -m scripts.storage
-generate pipeline simulate-incident recover refunds demo:
+generate pipeline simulate-incident recover refunds refund-delta demo:
 	$(PY) pipeline.py $@
 dashboard:
 	PYTHONPATH=. $(PY) -m streamlit run dashboard/app.py --server.address localhost --server.headless true
@@ -16,7 +16,7 @@ models:
 	.venv/bin/dbt build --project-dir dbt --profiles-dir dbt
 benchmark:
 	$(PY) -m scripts.benchmark
-.PHONY: setup storage generate pipeline simulate-incident recover refunds demo dashboard test models benchmark
+.PHONY: setup storage generate pipeline simulate-incident recover refunds refund-delta demo dashboard test models benchmark
 
 .PHONY: integration
 integration: storage

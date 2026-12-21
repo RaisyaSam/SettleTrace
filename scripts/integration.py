@@ -1,4 +1,4 @@
-"""Exercise three real DAG runs against a dedicated MinIO bucket."""
+"""Exercise daily, refund, recovery and backfill DAGs against a dedicated MinIO bucket."""
 
 import hashlib
 import os
@@ -34,13 +34,13 @@ def check():
         send.assert_called_once()
         assert b"synthetic-failure" in send.call_args.args[0].data
 
-    def execute(mode, number, **conf):
-        dag = bag.get_dag("settletrace_" + mode)
+    def execute(workflow, number, **conf):
+        dag = bag.get_dag("settletrace_" + workflow)
         run = dag.test(
             execution_date=datetime(2026, 5, number, tzinfo=timezone.utc), run_conf=conf
         )
         assert run.state == DagRunState.SUCCESS
-        assert len(run.get_task_instances()) == (3 if mode == "refunds" else 6)
+        assert len(run.get_task_instances()) == (3 if workflow == "refunds" else 6)
         assert all(t.state == "success" for t in run.get_task_instances())
 
     day = "2026-03-01"
@@ -91,11 +91,39 @@ def check():
         ).fetchone()[0]
     execute("recover", 5, batch=refund_batch)
     assert not p.inbox(solo).exists()
+    # Submit an extra sen, withdraw just that reference, then replay the old
+    # archived patch through recovery after the inbox has changed.
+    patch = p.refund_inbox(solo) / "changes.parquet"
+    with p.duckdb.connect() as db:
+        db.sql(
+            """select '2026-03-02-0000202' id,'extra' reference_id,1 sen,'REFUND' kind"""
+        ).write_parquet(str(patch))
+    execute("refunds", 6, day=solo, mode="delta")
+    with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+        original = db.sql("select run_id from refund_changes").fetchone()[0]
+        assert (
+            db.sql(
+                """select category,difference_sen from exceptions join fact using(run_id,id)
+                         where id='2026-03-02-0000202'"""
+            ).fetchall()
+            == [("double refund", 1)]
+        )
+    with p.duckdb.connect() as db:
+        db.sql(
+            """select '2026-03-02-0000202' id,'extra' reference_id,null::bigint sen,
+                         null::varchar kind,2 as version,'DELETE' as operation"""
+        ).write_parquet(str(patch))
+    execute("refunds", 7, day=solo, mode="delta")
+    execute("recover", 8, batch=original)
+    assert not p.inbox(solo).exists()
     execute("backfill", 2, day=later)
     execute("recover", 3, batch=broken[1])
     with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
         assert db.sql("select count(*) from fact").fetchone()[0] == 110000
-        assert db.sql("select count(*) from audit where state='OK'").fetchone()[0] == 5
+        assert db.sql("select count(*) from audit where state='OK'").fetchone()[0] == 9
+        assert db.sql(
+            """select outcome,count(*) from refund_changes group by 1 order by 1"""
+        ).fetchall() == [("APPLIED", 2), ("STALE", 1)]
         assert (
             db.sql(
                 """select count(*),count(distinct checksum) from files join audit using(batch)
@@ -103,7 +131,7 @@ def check():
             ).fetchone()
             == (2, 1)
         )
-        assert db.sql("select count(*) from refund_refreshes").fetchone() == (2,)
+        assert db.sql("select count(*) from refund_refreshes").fetchone() == (4,)
         assert (
             db.sql(
                 "select discrepancy from reports join audit on run_id=batch where action='recover'"
@@ -122,11 +150,11 @@ def check():
             ]
         )
         objects = client.list_objects_v2(Bucket=bucket)["Contents"]
-        assert len(objects) == 20, len(objects)
+        assert len(objects) == 22, len(objects)
         for obj in objects:
             body = client.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
             assert hashlib.sha256(body).hexdigest() == Path(obj["Key"]).stem
-    print("PASS: 5 DAG runs, 27 tasks, 20 verified objects, 110000 payments")
+    print("PASS: 8 DAG runs, 39 tasks, 22 verified objects, 110000 payments")
 
 
 if __name__ == "__main__":

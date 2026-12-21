@@ -5,7 +5,7 @@ Use Python 3.12 and a Unix host. Run commands from the repository root. Keep the
 ## Airflow
 After make storage, run `docker compose --profile scheduler up -d airflow`. Read standalone credentials in the local container logs. Compose builds missing images automatically. After changing image dependencies, run `docker compose --profile scheduler build`. Open localhost:8080. Enable settletrace_daily or trigger settletrace_backfill with {"day":"2026-02-28"}. Trigger settletrace_recover with {"batch":"<id from audit>"} to select a date for repair from current inputs. Supply FAILURE_WEBHOOK in .env for a JSON POST to a trusted endpoint. Default notifications go to the task log. Standalone uses a sequential executor and local metadata. Keep dbt runs separate from writes and close any persistent database clients.
 
-Trigger `settletrace_refunds` with `{"day":"2026-04-01"}` for a [standalone refund file](refunds.md). This manual DAG never generates daily sources. The recovery DAG also accepts a standalone batch ID and routes it to the refund-only path.
+Trigger `settletrace_refunds` with `{"day":"2026-04-01"}` for a [standalone refund file](refunds.md). For an [incremental file](refunds.md#incremental-refunds) use `{"day":"2026-04-01","mode":"delta"}` with the same DAG. Omitting mode selects a full standalone snapshot. This manual DAG never generates daily sources. The recovery DAG also accepts a standalone batch ID and routes it to the refund-only path.
 
 ## Optional AWS and Snowflake analytics
 

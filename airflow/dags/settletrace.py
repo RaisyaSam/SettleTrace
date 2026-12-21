@@ -50,10 +50,16 @@ def workflow(mode):
                 .to_date_string()
             )
             p.inbox(day)
-            action = "refunds" if mode == "refunds" else "pipeline"
+            action = "pipeline"
+            replay_batch = None
+            if mode == "refunds":
+                delivery = conf.get("mode", "snapshot")
+                if delivery not in ("snapshot", "delta"):
+                    raise ValueError("refund mode must be snapshot or delta")
+                action = "refund-delta" if delivery == "delta" else "refunds"
             if mode == "recover":
-                day, action = p.recovery_target(day, conf.get("batch"))
-            return {"day": day, "action": action}
+                day, action, replay_batch = p.recovery_target(day, conf.get("batch"))
+            return {"day": day, "action": action, "replay_batch": replay_batch}
 
         @task
         def create_sources(target):
@@ -68,7 +74,7 @@ def workflow(mode):
         def ingest(target, settlement):
             import pipeline as p
 
-            if target["action"] == "refunds":
+            if target["action"] in ("refunds", "refund-delta"):
                 return
             day = target["day"]
             for src in p.contracts:
@@ -81,7 +87,9 @@ def workflow(mode):
         def transform_validate_reconcile(target):
             import pipeline as p
 
-            return p.main(target["action"], target["day"])[1]
+            return p.main(
+                target["action"], target["day"], replay_batch=target["replay_batch"]
+            )[1]
 
         @task
         def exception_report(batch):

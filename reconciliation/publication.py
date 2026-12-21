@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 
 from data_quality.contracts import contracts, column_type
+from ingestion.refund_delta import apply_changes
 
 SQL = Path(__file__).parent
 
@@ -40,7 +41,7 @@ def load_committed(db, day):
         )
 
 
-def publish_sources(db, day, batch, refund_only):
+def publish_sources(db, day, batch, refund_only, delta):
     # Seed lineage for reports active at upgrade before replacing any delivery.
     db.execute(
         """
@@ -57,8 +58,11 @@ def publish_sources(db, day, batch, refund_only):
     """
     )
     if refund_only:
-        save(db, "silver_refund_only", "select * from refunds", day, batch)
         load_committed(db, day)
+        if delta:
+            apply_changes(db, day, batch)
+        else:
+            save(db, "silver_refund_only", "select * from refunds", day, batch)
     else:
         for src in contracts:
             save(db, "silver_" + src, "select * from " + src, day, batch)
@@ -132,8 +136,8 @@ def report(db, day, batch, sla):
     return db.execute("select * from reports where run_id=?", [batch]).fetchone()
 
 
-def publish(db, day, batch, sla, *, refund_only=False):
-    publish_sources(db, day, batch, refund_only)
+def publish(db, day, batch, sla, *, refund_only=False, delta=False):
+    publish_sources(db, day, batch, refund_only, delta)
     result = report(db, day, batch, sla)
     # Reuse the owner's committed source snapshot, never its mutable inbox.
     changed = db.execute(
@@ -143,7 +147,7 @@ def publish(db, day, batch, sla, *, refund_only=False):
         where business_date<>? and a.state in ('OK','REVIEW')
           and a.action<>'refund_refresh'
         qualify row_number() over(partition by business_date
-            order by (a.action='refunds'),a.started desc)=1
+            order by (a.action in ('refunds','refund-delta')),a.started desc)=1
         order by business_date
     """,
         [day],

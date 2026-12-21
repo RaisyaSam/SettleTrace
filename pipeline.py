@@ -1,4 +1,4 @@
-import os, time, json, uuid, fcntl, sys
+import os, time, json, uuid, fcntl, sys, hashlib
 from pathlib import Path
 from datetime import date
 import duckdb
@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from data_generator.bank import generate
 from data_quality.contracts import stage, contracts
 from ingestion.store import archive
+from ingestion.refund_delta import stage_changes
 from reconciliation.publication import publish
 
 BASE = Path(__file__).resolve().parent
@@ -46,8 +47,11 @@ def validate_daily(db, n, scenario):
             raise ValueError("watermark omitted rows")
 
 
-def run(day, action="pipeline", scenario="", n=100000, folder=None):
-    refund_only = action == "refunds"
+def run(
+    day, action="pipeline", scenario="", n=100000, folder=None, *, replay_batch=None
+):
+    delta = action == "refund-delta"
+    refund_only = action in ("refunds", "refund-delta")
     if refund_only:
         folder = folder or refund_inbox(day)
         n = 0
@@ -83,32 +87,50 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
             try:
                 paths = {}
                 for name in ("refunds",) if refund_only else contracts:
-                    p = folder / (name + ".parquet")
-                    if (
-                        action == "recover"
-                        and name == "settlements"
-                        and (folder / "corrected.parquet").exists()
-                    ):
-                        p = folder / "corrected.parquet"
-                    dest, digest = archive(p, ROOT, f"day={day}/{name}")
+                    p = folder / ("changes.parquet" if delta else name + ".parquet")
+                    if delta and replay_batch:
+                        original = sql(
+                            """select path,checksum from files join audit using(batch)
+                               where batch=?
+                               and day=? and action='refund-delta' and source='refunds'""",
+                            [replay_batch, day],
+                        ).fetchone()
+                        if not original:
+                            raise ValueError(
+                                "no archived delta for this batch, submit a new change file"
+                            )
+                        dest, digest = Path(original[0]), original[1]
+                        if hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+                            raise ValueError("archived refund delta checksum mismatch")
+                    else:
+                        if (
+                            action == "recover"
+                            and name == "settlements"
+                            and (folder / "corrected.parquet").exists()
+                        ):
+                            p = folder / "corrected.parquet"
+                        dest, digest = archive(p, ROOT, f"day={day}/{name}")
                     paths[name] = dest
                     sql(
                         "insert into files values (?,?,?,?,now())",
                         [batch, name, str(dest), digest],
                     )
                 sql("begin")
-                sql(
-                    "delete from quarantine where day=? and (source='refund_only')=?",
-                    [day, refund_only],
-                )
-                for name, path in paths.items():
-                    stage(
-                        c,
-                        name,
-                        path,
-                        day,
-                        quarantine_source="refund_only" if refund_only else name,
+                if delta:
+                    stage_changes(c, paths["refunds"])
+                else:
+                    sql(
+                        "delete from quarantine where day=? and (source='refund_only')=?",
+                        [day, refund_only],
                     )
+                    for name, path in paths.items():
+                        stage(
+                            c,
+                            name,
+                            path,
+                            day,
+                            quarantine_source="refund_only" if refund_only else name,
+                        )
                 if not refund_only:
                     validate_daily(c, n, scenario)
                 # Backfill old snapshots once, atomically with the first new publication.
@@ -131,6 +153,7 @@ def run(day, action="pipeline", scenario="", n=100000, folder=None):
                     batch,
                     int(os.getenv("SLA_HOURS", "48")),
                     refund_only=refund_only,
+                    delta=delta,
                 )
                 sql(
                     """create or replace view dim_account as with changes as (
@@ -210,35 +233,41 @@ def recovery_target(day, batch=None):
         if row is None:
             raise ValueError("unknown recovery batch")
         day, expected, prior_action = str(row[0]), row[1], row[2]
-        if prior_action == "refunds" or (
-            prior_action == "refund_refresh" and expected == 0
-        ):
-            return day, "refunds"
+        if prior_action == "refund-delta":
+            return day, prior_action, batch
+        if prior_action == "refunds":
+            return day, "refunds", None
+        if prior_action == "refund_refresh" and expected == 0:
+            with duckdb.connect(str(ROOT / "bank.db"), read_only=True) as c:
+                source = c.execute(
+                    "select source_batch from refund_refreshes where run_id=?", [batch]
+                ).fetchone()[0]
+            return recovery_target(day, source)
         if expected != int((inbox(day) / "count").read_text()):
             raise ValueError("restore original input size first")
-    elif (
-        not (inbox(day) / "count").exists()
-        and (refund_inbox(day) / "refunds.parquet").exists()
-    ):
-        return day, "refunds"
-    return day, "recover"
+    elif not (inbox(day) / "count").exists():
+        if (refund_inbox(day) / "changes.parquet").exists():
+            return day, "refund-delta", None
+        if (refund_inbox(day) / "refunds.parquet").exists():
+            return day, "refunds", None
+    return day, "recover", None
 
 
-def main(action, day=DAY):
+def main(action, day=DAY, *, replay_batch=None):
     if action == "demo":
         prepare(day, 10000, True)
         return run(day, "demo", n=10000)
-    if action == "refunds":
-        return run(day, "refunds")
+    if action in ("refunds", "refund-delta"):
+        return run(day, action, replay_batch=replay_batch)
     n = int(os.getenv("ROWS", "100000"))
     if action == "generate":
         return prepare(day, n)
     if action == "simulate-incident":
         return simulate(day, os.getenv("INCIDENT", "amount"), n)
     if action == "recover":
-        day, mode = recovery_target(day, os.getenv("BATCH"))
-        if mode == "refunds":
-            return run(day, mode)
+        day, mode, replay_batch = recovery_target(day, os.getenv("BATCH"))
+        if mode in ("refunds", "refund-delta"):
+            return run(day, mode, replay_batch=replay_batch)
     if action == "recover" and (inbox(day) / "corrected.parquet").exists():
         import shutil
 
