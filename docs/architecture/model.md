@@ -15,7 +15,9 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | silver_refunds | Daily feed's delivery-date snapshot of reference_id, payment id, positive sen and kind (REFUND or REVERSAL) |
 | silver_refund_only | Independently replaceable delivery-date snapshot with the same columns as silver_refunds |
 | transaction_changes | Decision per distinct change in a committed batch. business_date, run_id, source, record_key, version, operation, normalized JSON payload and outcome (APPLIED, PENDING, STALE or REPLAY) |
-| snapshot_controls | Latest authoritative full daily run_id and expected_rows per date. A missing row means no independent volume control |
+| snapshot_controls | Latest authoritative full daily run_id and expected_rows per date. Only full imports enable the volume guard |
+| delta_manifests | Parsed incremental control per attempt, keyed by batch. Canonical document, checksum, seq, is_replay and expected_payments (null for refunds). Join audit for day, action and commit status |
+| source_checks | Declared source per batch, expected_rows and received_rows, expected_sha256 and received_sha256. Observations stay null when the file check could not run. See the [producer contract](../runbooks/completeness.md) |
 | pending_payments / pending_merchant_sales | New typed records waiting for same-date account, merchant or channel keys. Each keeps the original run_id |
 | pending_records | Live union of waiting records with business_date, source, id, run_id and missing parent names in reason |
 | pending_counts | Waiting payment and sale counts at publication for each report after the upgrade |

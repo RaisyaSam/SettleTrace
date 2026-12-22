@@ -1,6 +1,8 @@
 """Small, deterministic changes that never generate a daily snapshot."""
 
 import sys
+import json
+import hashlib
 from datetime import date
 
 import duckdb
@@ -8,7 +10,7 @@ import duckdb
 import pipeline as p
 
 
-def write_step(day, step):
+def write_step(day, step, *, controlled=False):
     day = date.fromisoformat(day).isoformat()
     tx = f"'{day}-sample'"
     steps = {
@@ -31,6 +33,11 @@ def write_step(day, step):
     }
     folder = p.refund_inbox(day) if step == "refund" else p.transaction_inbox(day)
     folder.mkdir(parents=True, exist_ok=True)
+    if controlled and step == "withdraw":
+        for src in steps["complete"]:
+            path = folder / (src + ".parquet")
+            if path.exists():
+                path.rename(path.with_suffix(".sent"))
     if step == "complete":
         # Set aside the first bundle so only the six new files are submitted.
         for src in steps["payment"]:
@@ -45,6 +52,25 @@ def write_step(day, step):
                 str(folder / (src + ".parquet"))
             )
 
+    if controlled:
+        # Producer-side expectations come from the fixture definitions.
+        doc = {
+            "day": day,
+            "sequence": {"payment": 1, "complete": 2, "withdraw": 3, "refund": 1}[step],
+            "sources": {
+                ("refunds" if src == "changes" else src): {
+                    "rows": 2 if src == "ledger" else 1,
+                    "sha256": hashlib.sha256(
+                        (folder / (src + ".parquet")).read_bytes()
+                    ).hexdigest(),
+                }
+                for src in steps[step]
+            },
+        }
+        if step != "refund":
+            doc["expected_payments"] = 0 if step == "withdraw" else 1
+        (folder / "manifest.json").write_text(json.dumps(doc, indent=2))
+
 
 def demo():
     import tempfile
@@ -52,7 +78,7 @@ def demo():
     p.ROOT.parent.mkdir(exist_ok=True, parents=True)
     p.ROOT = p.Path(tempfile.mkdtemp(prefix="incremental-", dir=p.ROOT.parent))
     for step in ("payment", "complete", "refund"):
-        write_step(p.DAY, step)
+        write_step(p.DAY, step, controlled=True)
         p.main("refund-delta" if step == "refund" else "transaction-delta")
     p.main("refund-delta")
     with duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
@@ -66,6 +92,14 @@ def demo():
         """
         )
         results.show()
+        db.sql(
+            """
+            select action,seq,is_replay,source,sc.expected_rows,received_rows,
+                   expected_sha256=received_sha256 as checksum_ok
+            from source_checks sc join delta_manifests using(batch)
+            join audit using(batch) order by started,source
+        """
+        ).show()
     print(f"ST_ENV={p.ROOT.name} STORE=file make dashboard")
 
 
@@ -73,4 +107,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "demo":
         demo()
     else:
-        write_step(p.DAY, sys.argv[1])
+        write_step(p.DAY, sys.argv[1], controlled="--manifest" in sys.argv[2:])

@@ -98,6 +98,24 @@ if i == 1:
     table(a)
     st.stop()
 tables = q("show tables").name.tolist()
+if i == 3 and "source_checks" in tables:
+    checks = q(
+        """select started,action,seq,is_replay,source,c.expected_rows,received_rows,
+                  expected_sha256=received_sha256 as checksum_ok,state,error,a.batch
+           from audit a left join delta_manifests using(batch)
+           left join source_checks c using(batch)
+           where day=? and action in ('transaction-delta','refund-delta')
+           order by started desc,source limit 100""",
+        day,
+    )
+    if not checks.empty:
+        st.subheader("Incremental source checks")
+        st.caption(
+            "Latest 100 entries. Blank sequence means no valid manifest. File counts include waiting records. REVIEW can indicate a complete delivery with unresolved findings."
+        )
+        if checks.state.iloc[0] == "FAILED":
+            st.error(checks.error.iloc[0])
+        table(checks)
 if "reports" not in tables:
     st.stop()
 history = q(
@@ -258,15 +276,34 @@ if i in [0, 2]:
         height=200,
     )
 elif i == 3:
+    controlled = False
+    if "delta_manifests" in tables:
+        control = q(
+            """select expected_payments,started from delta_manifests join audit using(batch)
+               where day=? and action='transaction-delta' and not is_replay
+                 and state in ('OK','REVIEW') order by started desc limit 1""",
+            day,
+        )
+        if not control.empty and (
+            daily.empty or control.started.iloc[0] > daily.started.iloc[0]
+        ):
+            expected_rows = int(control.expected_payments.iloc[0])
+            controlled = True
+            st.caption(
+                f"Producer expects {expected_rows:,} active payments. Payment completeness counts published payments only."
+            )
+    payment_ratio = (
+        f"{100*r.transactions/expected_rows:.2f}%"
+        if expected_rows
+        else ("0 of 0" if controlled else "—")
+    )
     age = q(
         "select round(epoch(now()-max(received))/60,1) mins from files where batch=?",
         source_batch,
     ).mins[0]
     cards(
         Rejected=r.rejected,
-        Payment_completeness=(
-            f"{100*r.transactions/expected_rows:.2f}%" if expected_rows else "—"
-        ),
+        Payment_completeness=payment_ratio,
         Ingestion_age=f"{age} min",
         Quality_score=(
             f"{100*r.transactions/(r.transactions+r.rejected):.2f}%"

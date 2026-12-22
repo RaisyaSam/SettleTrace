@@ -93,6 +93,16 @@ make incremental-demo
 
 The demo prints a command to open its dashboard. [Run each step](docs/runbooks/transactions.md#start-with-an-empty-warehouse) · [Test replay and recovery](tests/test_cold_start.py)
 
+### Was the whole delivery received?
+
+The demo producer sends a small `manifest.json` with each incremental bundle. SettleTrace checks consecutive deliveries, the exact source list, row counts and SHA-256 digests. A missing ledger file blocks the entire batch. Restore it and retry the same sequence without resending the day.
+
+A delivery can be complete while **payment completeness is 0%**. The first payment arrived, but its account, merchant and channel are missing. The dashboard shows **100%** when those references release it. The independent active payment count includes waiting payments and excludes deletes.
+
+To enforce checks from the first delivery, set `REQUIRE_DELTA_MANIFEST=1`. Legacy inboxes can start without manifests. After a controlled commit, every delta on that date and inbox requires one.
+
+[Reproduce a missing ledger and recover](docs/runbooks/completeness.md) · [Producer contract](docs/runbooks/completeness.md#producer-contract) · [Regression tests](tests/test_completeness.py)
+
 ### Correct payments and reference data together
 
 Put only changed records under `var/local/transactions/2026-03-02/`. Send any combination of these eight Parquet files.
@@ -232,7 +242,7 @@ Full refresh won this small trial. The current model uses a separate revision pe
 
 ## Limits and next experiments
 
-A change feed has no independent expected payment count. Completeness stays unknown until a full snapshot supplies a control count. Pending records need same-day reference keys. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+Payment completeness stays unknown without a producer control or snapshot count. A sequence gap reveals a lost delivery when a later manifest arrives. Detecting a silent producer at the end of the day needs a separate schedule or end marker. Pending records need same-day reference keys. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

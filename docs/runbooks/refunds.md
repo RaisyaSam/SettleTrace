@@ -54,7 +54,7 @@ Run `.venv/bin/python -m pytest -q tests/test_refund_only.py` for focused regres
 
 ## Incremental refunds
 
-Write only the affected references to `var/local/refunds/YYYY-MM-DD/changes.parquet` and run `make refund-delta DAY=YYYY-MM-DD`. Use the **delivery date** of the affected row, even when the payment was made earlier. With Airflow, trigger `settletrace_refunds` with `{"day":"2026-04-01","mode":"delta"}`. No count manifest or original daily files are required. Submit one complete change file at a time and wait for ingestion before replacing it.
+Write only the affected references to `var/local/refunds/YYYY-MM-DD/changes.parquet` and run `make refund-delta DAY=YYYY-MM-DD`. Use the **delivery date** of the affected row, even when the payment was made earlier. With Airflow, trigger `settletrace_refunds` with `{"day":"2026-04-01","mode":"delta"}`. The original daily files are unnecessary. For [source completeness checks](completeness.md), send a separate manifest with source `refunds` and its own sequence for this delivery date. Both feeds share the file count. Omit `expected_payments`. Submit one complete change file at a time and wait for ingestion before replacing it.
 
 | Column | Rule |
 |---|---|

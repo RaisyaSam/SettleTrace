@@ -1,6 +1,6 @@
 # Incremental transaction and reference data ingestion
 
-Start with any combination of versioned [transaction and reference files](#submit-a-batch) or [refund changes](refunds.md#incremental-refunds). The pipeline creates the warehouse and the required empty tables on first use. No count file or generated daily inputs are needed.
+Start with any combination of versioned [transaction and reference files](#submit-a-batch) or [refund changes](refunds.md#incremental-refunds). The pipeline creates the warehouse and the required empty tables on first use. No daily count file or generated daily inputs are needed. Use a [producer manifest](completeness.md) to verify delivery and payment counts from the first change.
 
 ## Start with an empty warehouse
 
@@ -8,13 +8,13 @@ Run `make setup` once. Use `make incremental-demo` for an isolated run or execut
 
 ```sh
 export ST_ENV=changes-$(date +%s) DAY=2026-06-01 STORE=file
-.venv/bin/python -m scripts.incremental_example payment
+.venv/bin/python -m scripts.incremental_example payment --manifest
 make transaction-delta
 make models
 
-.venv/bin/python -m scripts.incremental_example complete
+.venv/bin/python -m scripts.incremental_example complete --manifest
 make transaction-delta
-.venv/bin/python -m scripts.incremental_example refund
+.venv/bin/python -m scripts.incremental_example refund --manifest
 make refund-delta
 make refund-delta
 make models
@@ -40,7 +40,7 @@ with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
 PY
 ```
 
-For a final-payment deletion, run `.venv/bin/python -m scripts.incremental_example withdraw`, `make transaction-delta`, then `make models`. The channel and merchant totals clear. External evidence remains and triggers an orphan finding.
+For a final-payment deletion, run `.venv/bin/python -m scripts.incremental_example withdraw --manifest`, `make transaction-delta`, then `make models`. The channel and merchant totals clear. External evidence remains and triggers an orphan finding.
 
 ### Handling incomplete arrivals
 
@@ -97,7 +97,7 @@ Place one or more complete Parquet files in `var/<ST_ENV>/transactions/YYYY-MM-D
 | `accounts.parquet` | `account_id` | `alias`, `city` |
 | `reference.parquet` | `channel`, `currency` | `scale_digits` |
 
-- Include a positive integer `version` on each row. Start each date, source and key independently. Supply at most one distinct change per key in a file. Identical rows collapse. Unknown columns, empty files and conflicting changes fail the batch.
+- Include a positive integer `version` on each row. Start each date, source and key independently. Supply at most one distinct change per key in a file. Identical rows collapse on legacy submissions. Controlled deliveries require one decision per declared row and reject repeated keys. Unknown columns, empty files and conflicting changes fail the batch.
 - `operation` defaults to `UPSERT` when the column is absent. Send the complete replacement row. For `DELETE`, include the key, version and operation only. Non-key fields must be null if present. To change a key, delete the old key and insert the new one together.
 - Use positive integer MYR sen for `sen`, signed integer sen for ledger amounts, and +1 or −1 for `leg`. The matcher checks direction and principal separately. Use local Malaysia timestamps. Payment events must fall on the batch date. Accounts, merchants and channel/currency combinations must exist on that date.
 - Payments accept optional `refund_due_sen`. An omitted or null value means the full principal when `needs_refund` is true and zero otherwise. Repeat any partial approval when replacing a payment. Payment IDs remain unique across dates. Only dates with a full snapshot must retain at least 90% of its expected payment count and at least one payment.

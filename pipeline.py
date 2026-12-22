@@ -4,6 +4,7 @@ from datetime import date
 import duckdb
 from dotenv import load_dotenv
 from data_generator.bank import generate
+from data_quality import completeness
 from data_quality.contracts import stage, contracts
 from ingestion.store import archive
 from ingestion import transaction_delta, deferred
@@ -98,6 +99,11 @@ def run(
                 )
 
             try:
+                manifest = None
+                if transactions or delta:
+                    manifest = completeness.prepare(
+                        c, day, batch, action, folder, replay_batch
+                    )
                 paths = {}
                 if transactions:
                     files = transaction_delta.collect(
@@ -144,6 +150,8 @@ def run(
                             "insert into files values (?,?,?,?,now())",
                             [batch, name, str(dest), digest],
                         )
+                if manifest:
+                    completeness.check_files(c, batch, manifest, paths)
                 sql("begin")
                 if delta:
                     stage_changes(c, paths["refunds"])
@@ -185,6 +193,8 @@ def run(
                     delta=delta,
                     transaction_paths=paths if transactions else None,
                 )
+                if manifest:
+                    completeness.check_publication(c, batch, result)
                 sql((BASE / "reconciliation" / "dim_account.sql").read_text())
                 finish(deferred.report_state(c, result))
                 sql("commit")
@@ -250,13 +260,23 @@ def simulate(day, scenario, n=100000):
     return run(day, "simulate", scenario, n, target)
 
 
+def has_transactions(day):
+    folder = transaction_inbox(day)
+    return (folder / "manifest.json").exists() or any(folder.glob("*.parquet"))
+
+
+def has_refund_delta(day):
+    folder = refund_inbox(day)
+    return (folder / "manifest.json").exists() or (folder / "changes.parquet").exists()
+
+
 def daily_action(day):
     """Never synthesize daily files over an incremental date."""
     if (inbox(day) / "count").exists():
         return "pipeline"
-    if any(transaction_inbox(day).glob("*.parquet")):
+    if has_transactions(day):
         return "transaction-delta"
-    if (refund_inbox(day) / "changes.parquet").exists():
+    if has_refund_delta(day):
         return "refund-delta"
     return None
 
@@ -283,13 +303,14 @@ def recovery_target(day, batch=None):
         if expected != int((inbox(day) / "count").read_text()):
             raise ValueError("restore original input size first")
     elif not (inbox(day) / "count").exists():
-        if any(transaction_inbox(day).glob("*.parquet")):
-            if (refund_inbox(day) / "changes.parquet").exists() or (
-                refund_inbox(day) / "refunds.parquet"
-            ).exists():
+        if has_transactions(day):
+            if (
+                has_refund_delta(day)
+                or (refund_inbox(day) / "refunds.parquet").exists()
+            ):
                 raise ValueError("multiple inboxes for this date, recover by batch ID")
             return day, "transaction-delta", None
-        if (refund_inbox(day) / "changes.parquet").exists():
+        if has_refund_delta(day):
             return day, "refund-delta", None
         if (refund_inbox(day) / "refunds.parquet").exists():
             return day, "refunds", None

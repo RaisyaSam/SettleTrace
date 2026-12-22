@@ -28,21 +28,22 @@ jobs:
           make transaction-delta
           make transaction-delta
           make models
-      - name: Start from changes alone and remove the final payment
+      - name: Verify producer manifests from the first change through the final deletion
         env:
           ST_ENV: incremental-ci
+          REQUIRE_DELTA_MANIFEST: "1"
           DAY: "2026-06-01"
           STORE: file
         run: |
-          .venv/bin/python -m scripts.incremental_example payment
+          .venv/bin/python -m scripts.incremental_example payment --manifest
           make transaction-delta
           make models
-          .venv/bin/python -m scripts.incremental_example complete
+          .venv/bin/python -m scripts.incremental_example complete --manifest
           make transaction-delta
-          .venv/bin/python -m scripts.incremental_example refund
+          .venv/bin/python -m scripts.incremental_example refund --manifest
           make refund-delta
           make models
-          .venv/bin/python -m scripts.incremental_example withdraw
+          .venv/bin/python -m scripts.incremental_example withdraw --manifest
           make transaction-delta
           make models
           test ! -e "var/$ST_ENV/input/$DAY"

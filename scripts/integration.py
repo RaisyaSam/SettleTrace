@@ -239,20 +239,32 @@ def check():
     # Prove the first publication works without any prior tables, files or counts.
     with patch.object(p, "ROOT", p.ROOT / "incremental"):
         cold = "2026-03-04"
-        write_step(cold, "payment")
+        write_step(cold, "payment", controlled=True)
         execute("transactions", 12, day=cold)
         with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
             original = db.sql(
                 "select batch from audit where state='REVIEW'"
             ).fetchone()[0]
             assert db.sql("select count(*) from pending_records").fetchone() == (2,)
-        write_step(cold, "complete")
+        write_step(cold, "complete", controlled=True)
         execute("daily", 13, day=cold)
-        write_step(cold, "refund")
+        write_step(cold, "refund", controlled=True)
         execute("refunds", 14, day=cold, mode="delta")
         execute("recover", 15, batch=original)
         assert not p.inbox(cold).exists()
         with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+            assert (
+                db.sql(
+                    """
+                select count(*),sum(received_rows) from source_checks
+                where expected_rows=received_rows and expected_sha256=received_sha256
+            """
+                ).fetchone()
+                == (11, 12)
+            )
+            assert db.sql(
+                "select count(*) from delta_manifests where is_replay"
+            ).fetchone() == (1,)
             assert db.sql("select count(*) from snapshot_controls").fetchone() == (0,)
             assert db.sql("select count(*) from deferred_releases").fetchone() == (2,)
             assert (
