@@ -65,14 +65,6 @@ def apply_changes(db, day, batch):
         )
     """
     )
-    if (
-        db.sql("select 1 from patch where feed='DAILY' limit 1").fetchone()
-        and not db.execute(
-            "select 1 from silver_payments where business_date=? limit 1", [day]
-        ).fetchone()
-    ):
-        raise ValueError("DAILY refund change requires an existing daily snapshot")
-
     # Deleted references keep their highest version, even after a full snapshot.
     db.execute(
         """

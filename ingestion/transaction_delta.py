@@ -1,10 +1,11 @@
-"""Versioned, atomic updates to individual records in a committed daily snapshot."""
+"""Versioned, atomic updates to individual records with or without a daily snapshot."""
 
 import hashlib
 from pathlib import Path
 
 from data_quality.contracts import contracts, column_type
 from ingestion.store import archive
+from ingestion import deferred
 
 KEYS = {
     "payments": ("id",),
@@ -163,7 +164,7 @@ def decide(db, day, batch, src):
         """
         create or replace temp table history as
         select * from transaction_changes semi join candidates using(record_key)
-        where business_date=? and source=? and outcome='APPLIED'
+        where business_date=? and source=? and outcome in ('APPLIED','PENDING')
     """,
         [day, src],
     )
@@ -220,6 +221,10 @@ def merge(db, day, batch, src, fields, matching):
     ).fetchone():
         return False
     if src in DEPENDENTS:
+        db.execute(
+            f"""create temp table touched_{src} as
+                select {keys} from added union select {keys} from withdrawn"""
+        )
         # Renames retain the key. Only actual removals can strand existing rows.
         db.execute(
             f"""create temp table removed_{src} as
@@ -242,7 +247,16 @@ def merge(db, day, batch, src, fields, matching):
         f"delete from silver_{src} s using withdrawn w where s.business_date=? and {predicate}",
         [day],
     )
-    db.execute(f"insert into silver_{src} select ?,?,* from added", [day, batch])
+    if src in deferred.PARENTS:
+        db.execute(
+            f"""insert into silver_{src}
+            select ?,coalesce(r.original_batch,?),a.* from added a
+            left join (select id,original_batch from deferred_releases
+                       where run_id=? and source=?) r using(id)""",
+            [day, batch, batch, src],
+        )
+    else:
+        db.execute(f"insert into silver_{src} select ?,?,* from added", [day, batch])
     if src == "payments":
         payment_updates(db, day, batch)
     return True
@@ -291,45 +305,77 @@ def payment_updates(db, day, batch):
     """
     )
     db.execute(
+        """create temp table merchant_totals as
+            select merchant_id,sum(orders) orders,sum(gross) gross from (
+                select merchant_id,orders,gross from merchant_daily
+                semi join changed_merchants using(merchant_id) where business_date=?
+                union all select merchant_id,-1,-sen from withdrawn
+                union all select merchant_id,1,sen from added
+            ) group by merchant_id""",
+        [day],
+    )
+    db.execute(
         """delete from merchant_daily where business_date=?
                   and merchant_id in (select merchant_id from changed_merchants)""",
         [day],
     )
     db.execute(
-        """insert into merchant_daily select ?,?,merchant_id,count(*),sum(sen)
-                  from silver_payments semi join changed_merchants using(merchant_id)
-                  where business_date=? group by merchant_id""",
-        [day, batch, day],
+        """insert into merchant_daily select ?,?,* from merchant_totals
+                  where orders>0""",
+        [day, batch],
     )
-    db.execute(
-        "update payment_revisions set run_id=? where business_date=?", [batch, day]
-    )
-    count, latest = db.execute(
-        "select count(*),max(event_at) from silver_payments where business_date=?",
-        [day],
+
+    # The last material payment revision already has exact volume and freshness.
+    previous = db.execute(
+        "select run_id from payment_revisions where business_date=?", [day]
     ).fetchone()
+    count, latest = (0, None)
+    if previous:
+        count, latest = db.execute(
+            "select transactions,latest from reports where run_id=?", previous
+        ).fetchone()
+    removed, old_max = db.sql("select count(*),max(event_at) from withdrawn").fetchone()
+    inserted, new_max = db.sql("select count(*),max(event_at) from added").fetchone()
+    count += inserted - removed
+    if not count:
+        latest = None
+    elif new_max is not None and (latest is None or new_max >= latest):
+        latest = new_max
+    elif old_max is not None and old_max == latest:
+        # A retraction of the maximum requires a new maximum on just this date.
+        latest = db.execute(
+            "select max(event_at) from silver_payments where business_date=?", [day]
+        ).fetchone()[0]
+    db.execute("delete from payment_revisions where business_date=?", [day])
+    db.execute("insert into payment_revisions values (?,?)", [day, batch])
     expected = db.execute(
         "select expected_rows from audit where batch=?", [batch]
     ).fetchone()[0]
-    if not count or count * 10 < expected * 9:
+    if expected and (not count or count * 10 < expected * 9):
         raise ValueError("volume drop after payments delta")
     db.execute("insert into input_latest values (?,?)", [day, latest])
 
 
 def apply(db, day, batch, paths, inputs):
-    db.execute(
-        """
-        create table if not exists transaction_changes(
-            business_date date,run_id varchar,source varchar,record_key varchar,
-            version bigint,operation varchar,payload varchar,outcome varchar
-        );
-        create temp table owners_changed(id varchar)
-    """
-    )
+    db.execute("create temp table owners_changed(id varchar)")
+    snapshot = db.execute(
+        "select 1 from snapshot_controls where business_date=?", [day]
+    ).fetchone()
     changed = set()
-    for src, path in paths.items():
-        fields = stage(db, src, path, day)
-        decide(db, day, batch, src)
+    # Resolve all master data first, regardless of file order in a replayed manifest.
+    for src in (*DEPENDENTS, "gateway", "settlements", "ledger", *deferred.PARENTS):
+        supplied = src in paths
+        if supplied:
+            fields = stage(db, src, paths[src], day)
+            decide(db, day, batch, src)
+        if (
+            not snapshot
+            and src in deferred.PARENTS
+            and (supplied or changed.intersection(deferred.PARENTS[src]))
+        ):
+            fields = deferred.prepare(db, day, batch, src, supplied, changed)
+        elif not supplied:
+            continue
         if merge(db, day, batch, src, fields, inputs.get(src)):
             changed.add(src)
     validate_links(db, day, batch, changed)

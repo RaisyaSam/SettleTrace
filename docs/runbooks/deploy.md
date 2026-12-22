@@ -7,7 +7,9 @@ After make storage, run `docker compose --profile scheduler up -d airflow`. Read
 
 Trigger `settletrace_refunds` with `{"day":"2026-04-01"}` for a [standalone refund file](refunds.md). For an [incremental file](refunds.md#incremental-refunds) use `{"day":"2026-04-01","mode":"delta"}` with the same DAG. Omitting mode selects a full standalone snapshot. This manual DAG never generates daily sources. The recovery DAG also accepts a standalone batch ID and routes it to the refund-only path.
 
-For [incremental transaction and reference files](transactions.md), trigger `settletrace_transactions` with `{"day":"2026-03-02"}` after publishing a daily baseline. Use `settletrace_recover` with the transaction batch ID to replay the original file set. Run `make models` after a payment change. When upgrading a local warehouse, publish once with the current pipeline to seed `payment_revisions` before running dbt.
+For [incremental transaction and reference files](transactions.md), trigger `settletrace_transactions` with `{"day":"2026-03-02"}` even on an empty date. Use `settletrace_recover` with the transaction batch ID to replay the original file set. Run `make models` after a payment change. When upgrading a local warehouse, publish once with the current pipeline to seed `payment_revisions` before running dbt.
+
+The daily and backfill DAGs select a full daily import when a count file exists. Otherwise they look for transaction files first, then a refund change file. Use the dedicated DAGs to process both inboxes separately. `make pipeline` follows the same priority. An empty date skips scheduled processing by default. For the synthetic generator, explicitly trigger with `{"day":"2026-02-28","generate_if_missing":true}` on a disposable date. This produces 100,000 sample payments if no inputs are found.
 
 ## Optional AWS and Snowflake analytics
 

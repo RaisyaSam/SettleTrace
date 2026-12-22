@@ -1,6 +1,53 @@
 # Incremental transaction and reference data ingestion
 
-Use this path when a processor submits new records, corrections or withdrawals for a day that already has a committed daily snapshot. That snapshot supplies reference data and a payment volume baseline. The original daily files can be offline. For a first load use `make pipeline`. For refunds use [refund changes](refunds.md#incremental-refunds).
+Start with any combination of versioned [transaction and reference files](#submit-a-batch) or [refund changes](refunds.md#incremental-refunds). The pipeline creates the warehouse and the required empty tables on first use. No count file or generated daily inputs are needed.
+
+## Start with an empty warehouse
+
+Run `make setup` once. Use `make incremental-demo` for an isolated run or execute the same steps below. Use a fresh environment because the example writer replaces sample files in its inbox.
+
+```sh
+export ST_ENV=changes-$(date +%s) DAY=2026-06-01 STORE=file
+.venv/bin/python -m scripts.incremental_example payment
+make transaction-delta
+make models
+
+.venv/bin/python -m scripts.incremental_example complete
+make transaction-delta
+.venv/bin/python -m scripts.incremental_example refund
+make refund-delta
+make refund-delta
+make models
+```
+
+1. The new payment and merchant sale wait for reference data. The first report shows REVIEW with two waiting records, zero published payments and zero financial findings. Inspect **Data Quality** or query `pending_records` to see which keys are missing.
+2. The second step sets aside the first two sample files. Only six new files arrive. The payment and sale retain their original batch IDs and are released together. One transaction is checked. The approved 500 sen has not arrived.
+3. The refund clears the finding. Its replay checks zero transactions. No daily input directory is created. The example uses the DAILY refund feed, which also works before a payment arrives.
+
+Run the following in the same shell to verify all four revisions.
+
+```sh
+.venv/bin/python - <<'PY'
+import pipeline as p
+with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+    db.sql("""
+        select revision, pc.payments + pc.merchant_sales as waiting,
+               checked, transactions, problems, state
+        from reports join reconciliation_runs using (run_id)
+        join pending_counts pc using (run_id) join audit on batch=run_id
+        order by revision
+    """).show()
+PY
+```
+
+For a final-payment deletion, run `.venv/bin/python -m scripts.incremental_example withdraw`, `make transaction-delta`, then `make models`. The channel and merchant totals clear. External evidence remains and triggers an orphan finding.
+
+### Handling incomplete arrivals
+
+- Dates without a full snapshot accept new payments and merchant sales with missing same-day parents as PENDING. Valid rows in the same batch can publish. Waiting rows stay outside financial totals. Their versions block stale updates. A newer complete replacement or delete supersedes the waiting value.
+- Supply the missing account, merchant or channel on the same business date. SettleTrace retries affected waiting rows automatically. Check `deferred_releases` for the original file batch and the batch that released it. Pending rows do not expire automatically.
+- A correction that breaks an already published relationship fails the whole batch. So do malformed records and conflicting versions. Early external transactions and refunds produce visible orphan findings until their payments arrive.
+- Without an independent source count, payment completeness displays as unknown. Zero published payments is valid. A later full daily snapshot supersedes active and waiting rows on that date, preserves version history and activates the volume gate and strict reference checks. Include all intended rows in that snapshot.
 
 ## Reproduce one correction
 
@@ -53,7 +100,7 @@ Place one or more complete Parquet files in `var/<ST_ENV>/transactions/YYYY-MM-D
 - Include a positive integer `version` on each row. Start each date, source and key independently. Supply at most one distinct change per key in a file. Identical rows collapse. Unknown columns, empty files and conflicting changes fail the batch.
 - `operation` defaults to `UPSERT` when the column is absent. Send the complete replacement row. For `DELETE`, include the key, version and operation only. Non-key fields must be null if present. To change a key, delete the old key and insert the new one together.
 - Use positive integer MYR sen for `sen`, signed integer sen for ledger amounts, and +1 or −1 for `leg`. The matcher checks direction and principal separately. Use local Malaysia timestamps. Payment events must fall on the batch date. Accounts, merchants and channel/currency combinations must exist on that date.
-- Payments accept optional `refund_due_sen`. An omitted or null value means the full principal when `needs_refund` is true and zero otherwise. Repeat any partial approval when replacing a payment. Payment IDs remain unique across dates. The resulting date must retain at least 90% of its baseline expected payment count and at least one payment.
+- Payments accept optional `refund_due_sen`. An omitted or null value means the full principal when `needs_refund` is true and zero otherwise. Repeat any partial approval when replacing a payment. Payment IDs remain unique across dates. Only dates with a full snapshot must retain at least 90% of its expected payment count and at least one payment.
 - Merchant sales are an independent source. Adding a payment does not invent a sale or a payout. A missing counterpart can create a legitimate REVIEW until the source is supplied. A merchant sale needs a valid merchant on the same date. The reconciliation rule matches the transaction ID and checks the amount. Payment-based `merchant_daily` totals stay independent of merchant submissions.
 - Use non-negative integer account and merchant IDs, nonblank names, synthetic aliases and cities. Reference changes accept MYR with two decimal places. To rename a channel, insert its new key, update dependent payments and delete the old key.
 - Final-state validation lets you add, move or withdraw related records together. A key on another date cannot satisfy the relationship. If a payment loses its account, merchant or channel, or a sale loses its merchant, every change in the batch rolls back.
@@ -113,10 +160,10 @@ where r.business_date = date '2026-03-02'
 group by all order by r.revision, c.outcome;
 ```
 
-A higher version is APPLIED. A matching current version is REPLAY. A lower version is STALE. Reusing an applied version with different normalized data or operation fails, including after deletion. An unchanged higher version advances the version history without rewriting the Silver row. A delete for an absent key still records its version.
+A higher version is APPLIED or PENDING if it must wait for missing parents. A matching current version is REPLAY. A lower version is STALE. Reusing an applied version with different normalized data or operation fails, including after deletion. An unchanged higher version advances the version history without rewriting the Silver row. A delete for an absent key still records its version.
 
 A failure rolls back the whole batch, including version decisions, merchant totals, reconciliation and linked refund reports. Check `audit.error` and `files`. Correct malformed source data in the inbox and submit a new batch. To retry a complete archived batch after a transient failure, use `make recover BATCH=<transaction-delta-batch-id>` or `settletrace_recover` with that batch ID. Recovery verifies each archived checksum, ignores the current inbox and applies the same version rules. Restore a missing or damaged cached object from the verified Bronze copy before retrying.
 
-**Full date recovery and backfill replace the daily snapshot.** Include all intended corrections in the replacement. Version history survives replacement. Replaying an already accepted version cannot restore an overwritten change. Send a higher version if needed.
+**Recovery from full daily files replaces the snapshot.** On a date without a count file, `make recover DAY=YYYY-MM-DD` can retry a single inbox. When both transaction and refund files are present, identify the archived batch with `BATCH`. Include all intended corrections in the replacement. Version history survives replacement. Replaying an already accepted version cannot restore an overwritten change. Send a higher version if needed.
 
-Run `.venv/bin/python -m pytest -W error -q tests/test_transaction_delta.py tests/test_reference_delta.py` for local coverage and `make integration` for [Airflow and MinIO checks](integration.md).
+Run `.venv/bin/python -m pytest -W error -q tests/test_transaction_delta.py tests/test_reference_delta.py tests/test_cold_start.py` for local coverage and `make integration` for [Airflow and MinIO checks](integration.md).

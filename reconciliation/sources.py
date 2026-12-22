@@ -2,7 +2,7 @@
 
 from data_quality.contracts import contracts
 from ingestion.refund_delta import apply_changes
-from ingestion import transaction_delta
+from ingestion import transaction_delta, deferred
 from .state import initialize
 
 # Inputs used by the matching rules. Exclude unrelated account/dimension changes.
@@ -42,12 +42,36 @@ def snapshot_diff(db, day, table, src, columns, key):
 
 def publish_sources(db, day, batch, refund_only, delta, transaction_paths):
     initialize(db)
+    deferred.initialize(db)
+    db.execute(
+        """
+        create table if not exists transaction_changes(
+            business_date date,run_id varchar,source varchar,record_key varchar,
+            version bigint,operation varchar,payload varchar,outcome varchar
+        );
+        create table if not exists snapshot_controls as
+            select day business_date,batch run_id,expected_rows from audit
+            where state in ('OK','REVIEW') and action not in
+                ('transaction-delta','refund-delta','refunds','refund_refresh')
+            qualify row_number() over(partition by day order by started desc)=1
+    """
+    )
+    db.execute(
+        """create table if not exists merchant_daily(
+        business_date date,run_id varchar,merchant_id bigint,orders bigint,gross hugeint)"""
+    )
     # Before row-level writes, all payments on a date shared a single run ID.
     db.execute(
         """create table if not exists payment_revisions as
                   select distinct business_date,run_id from silver_payments"""
     )
     if transaction_paths:
+        db.execute(
+            """update audit set expected_rows=coalesce(
+            (select expected_rows from snapshot_controls where business_date=?),0)
+            where batch=?""",
+            [day, batch],
+        )
         transaction_delta.apply(db, day, batch, transaction_paths, INPUTS)
     elif delta:
         apply_changes(db, day, batch)
@@ -61,6 +85,14 @@ def publish_sources(db, day, batch, refund_only, delta, transaction_paths):
         )
         replace(db, table, "select * from refunds", day, batch)
     if not refund_only and not transaction_paths:
+        for src in deferred.PARENTS:
+            db.execute(f"delete from pending_{src} where business_date=?", [day])
+        db.execute("delete from snapshot_controls where business_date=?", [day])
+        db.execute(
+            """insert into snapshot_controls select day,batch,expected_rows
+                      from audit where batch=?""",
+            [batch],
+        )
         db.execute("delete from payment_revisions where business_date=?", [day])
         db.execute("insert into payment_revisions values (?,?)", [day, batch])
         db.execute(
@@ -82,10 +114,6 @@ def publish_sources(db, day, batch, refund_only, delta, transaction_paths):
         for src in contracts:
             if src != "refunds":
                 replace(db, "silver_" + src, "select * from " + src, day, batch)
-        db.execute(
-            """create table if not exists merchant_daily(
-            business_date date,run_id varchar,merchant_id bigint,orders bigint,gross hugeint)"""
-        )
         replace(
             db,
             "merchant_daily",

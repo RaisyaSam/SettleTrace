@@ -6,7 +6,7 @@
 
 I built SettleTrace to investigate what matching totals can hide. This synthetic Malaysian banking platform traces each payment across gateway, settlement and ledger records, then tests whether a corrected batch can be replayed safely.
 
-[Run the investigation](#run-the-investigation) · [Read the matching SQL](reconciliation/check.sql) · [Explore incidents](docs/incidents/README.md) · [Inspect the tests](tests/test_bank.py) · [Verification log](docs/progress.md)
+[Start from changes alone](#start-from-changes-alone) · [Run the investigation](#run-the-investigation) · [Read the matching SQL](reconciliation/check.sql) · [Explore incidents](docs/incidents/README.md) · [Inspect the tests](tests/test_bank.py) · [Verification log](docs/progress.md)
 
 ## The RM0.00 Mystery
 
@@ -76,9 +76,26 @@ A new standalone refund uses the existing `id`, `reference_id`, `sen` and `kind`
 
 [Try a one-sen correction](docs/runbooks/refunds.md#incremental-refunds) · [Version and recovery tests](tests/test_refund_delta.py)
 
+### Start from changes alone
+
+All nine sources can start from an empty warehouse. Try an RM125 payment whose account, merchant and channel arrive later. After `make setup`, run the isolated filesystem demo.
+
+```sh
+make incremental-demo
+```
+
+| Arrival | Waiting rows | IDs checked | Result |
+|---|---:|---:|---|
+| Payment and merchant sale | 2 | 0 | Awaiting references |
+| References, settlement, gateway and ledger | 0 | 1 | RM5 refund missing |
+| Refund | 0 | 1 | Matched |
+| Same refund replayed | 0 | 0 | Still matched |
+
+The demo prints a command to open its dashboard. [Run each step](docs/runbooks/transactions.md#start-with-an-empty-warehouse) · [Test replay and recovery](tests/test_cold_start.py)
+
 ### Correct payments and reference data together
 
-After the first daily load, put only changed records under `var/local/transactions/2026-03-02/`. Send any combination of these eight Parquet files.
+Put only changed records under `var/local/transactions/2026-03-02/`. Send any combination of these eight Parquet files.
 
 | Payment records | Related records |
 |---|---|
@@ -170,6 +187,8 @@ flowchart LR
   T[Transaction and reference changes] --> C
   B --> C[Bronze · MinIO or filesystem]
   C --> D[DuckDB typed silver]
+  C --> W[Waiting for reference data]
+  W -->|Keys arrive| D
   D --> Q[Quarantine]
   D --> K[Changed transaction IDs]
   K --> E[SQL matching and gold facts]
@@ -213,7 +232,7 @@ Full refresh won this small trial. The current model uses a separate revision pe
 
 ## Limits and next experiments
 
-The eight feeds in `transaction-delta` require a daily baseline before changes can be applied. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+A change feed has no independent expected payment count. Completeness stays unknown until a full snapshot supplies a control count. Pending records need same-day reference keys. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

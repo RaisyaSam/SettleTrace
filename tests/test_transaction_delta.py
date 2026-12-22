@@ -263,10 +263,11 @@ def test_invalid_delta_fails_closed(src, sql):
     assert query("select count(*) from reports") == [(1,)]
 
 
-def test_no_baseline_and_unknown_file():
+def test_first_gateway_and_unknown_file():
     write("gateway", "select 'x' id,10 sen,'SUCCESS' status,1 as version")
-    with pytest.raises(ValueError, match="existing daily snapshot"):
-        apply()
+    assert apply()[9] == 1
+    assert query("select category from exceptions") == [("orphan transaction",)]
+    assert not p.inbox(DAY).exists()
     write("gateways", "select 1")
     with pytest.raises(ValueError, match="expected transaction delta files"):
         apply()

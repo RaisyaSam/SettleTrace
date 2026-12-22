@@ -231,13 +231,17 @@ def test_damaged_archive_cannot_fall_back_to_current_inbox(monkeypatch):
     assert query("select count(*) from refund_changes") == [(1,)]
 
 
-def test_misspelled_controls_and_missing_daily_snapshot():
+def test_misspelled_controls_and_daily_refund_first():
     write("select 'test' id,'a' reference_id,1 sen,'REFUND' kind,'DELETE' operaton")
     with pytest.raises(ValueError, match="schema drift"):
         p.main("refund-delta", DAY)
-    with pytest.raises(ValueError, match="existing daily snapshot"):
-        apply(change("a", 1, feed="DAILY"))
-    assert query("select state from audit") == [("FAILED",), ("FAILED",)]
+    assert apply(change("a", 1, feed="DAILY"))[9] == 1
+    assert query("select state from audit order by started") == [
+        ("FAILED",),
+        ("REVIEW",),
+    ]
+    assert query("select reference_id from silver_refunds") == [("a",)]
+    assert not p.inbox(DAY).exists()
 
 
 def test_recovery_by_automatic_report_uses_original_patch(monkeypatch):

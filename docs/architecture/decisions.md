@@ -3,11 +3,19 @@ Each feed supports full replacement by delivery date in Malaysia local time. All
 
 Use integer sen throughout. Compare cardinality and sums independently per payment before rolling up. Distinct payout references for one payment survive deduplication. A replay of identical source bytes reuses storage while still creating audit evidence.
 
+## What happens on an empty date?
+
+The first submission creates typed empty Silver tables. Only an authoritative daily import writes a `snapshot_controls` row. Existing installations seed controls from committed daily audit entries during upgrade. Without that row, an expected payment count is unknown and a date can legitimately have zero payments. The audit uses zero as the unknown-count sentinel for incremental submissions.
+
+[Deferred publication](../../ingestion/deferred.py) keeps new payments and merchant sales with missing same-day references in typed waiting tables. A pending version participates in conflict detection and replay protection immediately. A changed parent selects waiting rows by key. When every dependency is present, the original row enters Silver in the releasing transaction. Silver keeps the original batch ID for file lineage, while the release, facts and payment revision identify the publication batch. Previously published children must always have valid parents. A snapshot replaces the entire date, including pending rows.
+
+This lets sources arrive independently while keeping incomplete records out of the marts. A report can require REVIEW with no financial findings. Inspect `pending_records` for missing dependencies. The queue has no expiry, so operators should monitor its age using the original batch in `audit`.
+
 ## Why keep separate source and report revisions?
 
 An upstream correction can affect a single ledger leg or move a settlement reference between two transactions. [Transaction ingestion](../../ingestion/transaction_delta.py) validates each version against its date, source and natural key. It compares the incoming records against the matching Silver rows. Only actual differences are removed or inserted. Version decisions persist even for an unchanged row or a delete of an absent key. The archived file list commits together before validation so a failed submission remains traceable. Publication of all changed sources and derived reports is atomic.
 
-A row's source run ID identifies its original file. It cannot identify the current version of a whole date, especially when the only change is a deletion. The first publication after upgrading seeds `payment_revisions` from existing daily payments. Each subsequent payment change advances the date revision. [dbt](../../dbt/models/channel_daily.sql) rebuilds every channel for changed dates. Merchant aggregates refresh only for the old and new merchants involved. The payment gate still checks total count and latest event time on the affected date. This design reduces writes while retaining date-level validation.
+A row's source run ID identifies its original file. It cannot identify the current version of a whole date, especially when the only change is a deletion. The first publication after upgrading seeds `payment_revisions` from existing daily payments. Each subsequent payment change advances the date revision. [dbt](../../dbt/models/channel_daily.sql) rebuilds every channel for changed dates. The dbt post-hook clears stale channel groups when a date loses its final payment. Merchant totals and payment volume subtract withdrawn rows and add replacements. The latest event time normally comes from the prior revision and new rows. Retracting the latest event can require a maximum lookup on that date.
 
 A daily snapshot remains authoritative. Keep the producer's version sequence monotonic across snapshot replacements. Full snapshots do not carry per-record versions, so the consumer cannot detect a previously unseen higher version issued against an obsolete snapshot.
 
@@ -15,7 +23,7 @@ A daily snapshot remains authoritative. Keep the producer's version sequence mon
 
 A processor can introduce a merchant and a sale in one submission. Inside the transaction, [link validation](../../ingestion/transaction_delta.py) checks newly written payments and sales against their final same-day parents. It also checks removed keys against remaining dependents, including payments outside the batch. A violation rolls back every file and its version decisions. A separate [dbt test](../../dbt/tests/same_day_references.sql) checks the complete warehouse after publication.
 
-Customer account history is a view over dated Silver rows. [The SQL](../../reconciliation/dim_account.sql) groups uninterrupted runs of the same alias and city using the sequence of daily snapshots. Backfills and deletions take effect on the next read without rewriting later snapshots. This trades lower write volume for window functions when reading history.
+Customer account history is a view over dated Silver rows. [The SQL](../../reconciliation/dim_account.sql) groups uninterrupted runs of the same alias and city. An explicit delete or absence from a full snapshot closes an account. Unrelated changes on another date leave its interval intact. Backfills and deletions take effect on the next read without rewriting later snapshots. This trades lower write volume for window functions when reading history.
 
 ## Which transactions need another check?
 

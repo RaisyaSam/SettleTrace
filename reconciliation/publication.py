@@ -5,6 +5,7 @@ import time
 import uuid
 from pathlib import Path
 
+from ingestion import deferred
 from .sources import INPUTS, publish_sources
 from .state import history_views
 
@@ -176,6 +177,7 @@ def report(db, day, batch, sla):
         "insert into reconciliation_runs values (?,?,?,?,?,?,?,?)",
         [day, batch, revision, sla, rules_hash, checked, upserts, removed],
     )
+    deferred.record_counts(db, day, batch)
     history_views(db)
     return db.execute("select * from reports where run_id=?", [batch]).fetchone()
 
@@ -203,7 +205,7 @@ def publish(
         started = time.monotonic()
         run_id = uuid.uuid4().hex
         refreshed = report(db, owner, run_id, sla)
-        state = "REVIEW" if refreshed[9] or refreshed[11] else "OK"
+        state = deferred.report_state(db, refreshed)
         db.execute(
             """
             insert into audit values (?,?,'refund_refresh','',now(),?,?,'',?)

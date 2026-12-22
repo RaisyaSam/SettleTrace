@@ -25,3 +25,7 @@ integration: storage
 .PHONY: refund-demo refund-only-demo
 refund-demo refund-only-demo:
 	STORE=file ST_ENV=$@ $(PY) -m scripts.refund_demo
+
+.PHONY: incremental-demo
+incremental-demo:
+	STORE=file $(PY) -m scripts.incremental_example demo

@@ -52,6 +52,14 @@ def workflow(mode):
             p.inbox(day)
             action = "pipeline"
             replay_batch = None
+            if mode in ("daily", "backfill"):
+                action = p.daily_action(day)
+                if action is None and conf.get("generate_if_missing") is True:
+                    action = "pipeline"
+                if action is None:
+                    from airflow.exceptions import AirflowSkipException
+
+                    raise AirflowSkipException("No new files on incremental date")
             if mode == "transactions":
                 action = "transaction-delta"
             if mode == "refunds":
@@ -99,10 +107,16 @@ def workflow(mode):
 
             with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as c:
                 return c.execute(
-                    """select business_date::varchar,category,count(*) from report_exceptions
-                       where run_id=? or run_id in
-                         (select run_id from refund_refreshes where trigger_batch=?)
-                       group by 1,2 order by 1,2""",
+                    """with published as (
+                           select ? run_id union all
+                           select run_id from refund_refreshes where trigger_batch=?
+                       )
+                       select business_date::varchar,category,count(*) from report_exceptions
+                       semi join published using(run_id) group by 1,2
+                       union all
+                       select business_date::varchar,'awaiting reference data',payments+merchant_sales
+                       from pending_counts semi join published using(run_id)
+                       where payments+merchant_sales>0 order by 1,2""",
                     [batch, batch],
                 ).fetchall()
 

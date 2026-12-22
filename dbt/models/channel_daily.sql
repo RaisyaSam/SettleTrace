@@ -1,4 +1,7 @@
-{{ config(materialized='incremental',unique_key='business_date',incremental_strategy='delete+insert') }}
+{# A final payment deletion emits no replacement group for delete+insert. #}
+{{ config(materialized='incremental', unique_key='business_date',
+          incremental_strategy='delete+insert',
+          post_hook="delete from {{ this }} where run_id not in (select run_id from {{ source('bank','payment_revisions') }})") }}
 -- A single payment revision can contain rows from many source batches.
 select p.business_date,r.run_id,p.channel,count(*) as orders,sum(p.sen) as gross_sen
 from {{ source('bank','silver_payments') }} p

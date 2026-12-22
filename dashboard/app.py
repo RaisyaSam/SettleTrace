@@ -50,7 +50,7 @@ pages = [
     "Recovery History",
 ]
 if not (p.ROOT / "bank.db").exists():
-    st.info("Run make demo first.")
+    st.info("Submit a transaction or refund change, or run make demo.")
     st.stop()
 with st.sidebar:
     st.markdown("## :green[◈] SettleTrace")
@@ -80,7 +80,9 @@ if i == 6:
             st.error(str(e))
         else:
             st.rerun()
-    if st.button("Recover selected date", type="primary"):
+    if (p.inbox(day) / "count").exists() and st.button(
+        "Recover selected date", type="primary"
+    ):
         p.main("recover", day)
         st.rerun()
     table(a)
@@ -179,6 +181,24 @@ if i in [0, 2, 7] and not deltas.empty:
             day,
         )
     )
+if i in [0, 2, 3, 7] and "pending_records" in tables:
+    waiting = q(
+        "select source,id,reason,run_id from pending_records where business_date=? order by source,id",
+        day,
+    )
+    if not waiting.empty:
+        st.warning(
+            f"{len(waiting)} records awaiting same-day reference data. Excluded from published totals."
+        )
+        table(waiting)
+    if i == 7:
+        releases = q(
+            "select source,id,original_batch,run_id from deferred_releases where business_date=?",
+            day,
+        )
+        if not releases.empty:
+            st.subheader("Released records")
+            table(releases)
 if i in [0, 2] and not deliveries.empty:
     incoming = q(
         """select d.id,d.reference_id,d.kind,d.sen,p.business_date as payment_date
@@ -198,7 +218,7 @@ if i in [0, 2] and not deliveries.empty:
     )
     table(incoming)
 if i in [0, 2] and not r.transactions:
-    st.info("No payment snapshot for this delivery date.")
+    st.info("No published payments for this date.")
     table(issues)
     st.stop()
 if i in [0, 2]:
@@ -402,9 +422,10 @@ else:
     )
     st.caption("Amounts in sen. Failed attempts appear in Pipeline Health.")
     if not transactions.empty:
-        st.caption(
-            "Full date recovery replaces transaction changes with the daily files. Replay the archived change batch to preserve the current snapshot."
-        )
+        if len(daily):
+            st.caption(
+                "Full date recovery replaces transaction changes with the daily files. Replay the archived change batch to preserve the current snapshot."
+            )
         if st.button("Replay latest archived transaction changes"):
             p.main("transaction-delta", day, replay_batch=transactions.batch.iloc[0])
             st.rerun()

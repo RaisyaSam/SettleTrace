@@ -14,8 +14,13 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 | silver_ledger | id and leg (+1 debit, −1 credit), signed_sen |
 | silver_refunds | Daily feed's delivery-date snapshot of reference_id, payment id, positive sen and kind (REFUND or REVERSAL) |
 | silver_refund_only | Independently replaceable delivery-date snapshot with the same columns as silver_refunds |
-| transaction_changes | Decision per distinct change in a committed batch. business_date, run_id, source, record_key, version, operation, normalized JSON payload and outcome (APPLIED, STALE or REPLAY) |
-| payment_revisions | One run_id per business_date with a payment snapshot. Advances on full replacement or a material payment change, including deletion |
+| transaction_changes | Decision per distinct change in a committed batch. business_date, run_id, source, record_key, version, operation, normalized JSON payload and outcome (APPLIED, PENDING, STALE or REPLAY) |
+| snapshot_controls | Latest authoritative full daily run_id and expected_rows per date. A missing row means no independent volume control |
+| pending_payments / pending_merchant_sales | New typed records waiting for same-date account, merchant or channel keys. Each keeps the original run_id |
+| pending_records | Live union of waiting records with business_date, source, id, run_id and missing parent names in reason |
+| pending_counts | Waiting payment and sale counts at publication for each report after the upgrade |
+| deferred_releases | Releasing run_id linked to the waiting record's original_batch, business_date, source and id |
+| payment_revisions | One run_id per business_date with a material payment publication. Advances on full replacement or a material payment change, including deletion |
 | refund_changes | Per-run incremental decisions with business_date, run_id, feed, reference_id, id, version, operation, sen, kind and outcome (APPLIED, STALE or REPLAY) |
 | active_refunds | One current allocation per reference_id with owner business_date and id, delivery_date, delivery_run_id, sen and kind |
 | reconciliation_runs | Per-date revision and run_id, sla_hours, rules_hash, distinct IDs checked, fact upserts and removed facts |
@@ -38,7 +43,7 @@ An OPEN detection remains part of its historical report. Absence from a new repo
 
 ## Customer account history
 
-`dim_account` returns Type 2 intervals for each account. The start date is inclusive and the end date is exclusive. A different alias or city starts a new version. An account missing from a published daily snapshot closes its previous version. Reinstatement starts a new interval even with identical attributes. A day without a daily snapshot, including a refund-only delivery, does not establish absence. Same-date corrections replace daily values. The audit and Bronze files preserve earlier submissions.
+`dim_account` returns Type 2 intervals for each account. The start date is inclusive and the end date is exclusive. A different alias or city starts a new version. An account missing from a published daily snapshot closes its previous version. Reinstatement starts a new interval even with identical attributes. On a date built from changes alone, only an explicit account deletion establishes absence. Account history does not supply missing same-day reference data to payments. Same-date corrections replace daily values. The audit and Bronze files preserve earlier submissions.
 
 ```sql
 select account_id, alias, city, business_date, valid_until

@@ -48,7 +48,7 @@ where d.action = 'refunds'
 order by d.started desc;
 ```
 
-Correct the file and repeat `make refunds DAY=2026-04-01`. Alternatively run `make recover BATCH=<batch-id>` with the actual batch ID or trigger `settletrace_recover` with that batch. Recovery for a full standalone snapshot reads the current inbox. Incremental recovery by batch uses the archived change file. Use the explicit refunds command or batch ID when both feeds exist on a date. To correct the approval itself, update the original payment source and run the daily pipeline for that payment date.
+Correct the file and repeat `make refunds DAY=2026-04-01`. Alternatively run `make recover BATCH=<batch-id>` with the actual batch ID or trigger `settletrace_recover` with that batch. Recovery for a full standalone snapshot reads the current inbox. Incremental recovery by batch uses the archived change file. Use the explicit refunds command or batch ID when both feeds exist on a date. To change the approval, submit a [payment change](transactions.md) on the original payment date.
 
 Run `.venv/bin/python -m pytest -q tests/test_refund_only.py` for focused regression coverage and `make integration` for Airflow and MinIO.
 
@@ -60,7 +60,7 @@ Write only the affected references to `var/local/refunds/YYYY-MM-DD/changes.parq
 |---|---|
 | id, reference_id | Required original payment ID and stable return reference |
 | sen, kind | Required columns. For UPSERT supply the entire replacement amount in positive integer sen and REFUND or REVERSAL. For DELETE set both to null. |
-| feed | Defaults to STANDALONE. Use DAILY to patch the refund portion of an existing daily snapshot. |
+| feed | Defaults to STANDALONE. Use DAILY for the daily refund feed. Both feeds work on an empty date and before any payment has arrived. |
 | operation | Defaults to UPSERT. Use DELETE for an explicit withdrawal. |
 | version | Defaults to 1. Increase this positive integer for each change to the same delivery date, feed and reference. |
 

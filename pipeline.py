@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 from data_generator.bank import generate
 from data_quality.contracts import stage, contracts
 from ingestion.store import archive
-from ingestion import transaction_delta
+from ingestion import transaction_delta, deferred
 from ingestion.refund_delta import stage_changes
 from reconciliation.publication import publish
 
@@ -145,25 +145,9 @@ def run(
                             [batch, name, str(dest), digest],
                         )
                 sql("begin")
-                if transactions:
-                    baseline = sql(
-                        """select expected_rows from audit
-                        where day=? and state in ('OK','REVIEW')
-                        and action not in ('refunds','refund-delta','transaction-delta','refund_refresh')
-                        order by started desc limit 1""",
-                        [day],
-                    ).fetchone()
-                    if not baseline:
-                        raise ValueError(
-                            "transaction delta requires an existing daily snapshot"
-                        )
-                    sql(
-                        "update audit set expected_rows=? where batch=?",
-                        [baseline[0], batch],
-                    )
-                elif delta:
+                if delta:
                     stage_changes(c, paths["refunds"])
-                else:
+                elif not transactions:
                     sql(
                         "delete from quarantine where day=? and (source='refund_only')=?",
                         [day, refund_only],
@@ -202,7 +186,7 @@ def run(
                     transaction_paths=paths if transactions else None,
                 )
                 sql((BASE / "reconciliation" / "dim_account.sql").read_text())
-                finish("REVIEW" if result[9] or result[11] else "OK")
+                finish(deferred.report_state(c, result))
                 sql("commit")
                 return result
             except Exception as e:
@@ -266,6 +250,17 @@ def simulate(day, scenario, n=100000):
     return run(day, "simulate", scenario, n, target)
 
 
+def daily_action(day):
+    """Never synthesize daily files over an incremental date."""
+    if (inbox(day) / "count").exists():
+        return "pipeline"
+    if any(transaction_inbox(day).glob("*.parquet")):
+        return "transaction-delta"
+    if (refund_inbox(day) / "changes.parquet").exists():
+        return "refund-delta"
+    return None
+
+
 def recovery_target(day, batch=None):
     if batch:
         with duckdb.connect(str(ROOT / "bank.db"), read_only=True) as c:
@@ -279,7 +274,7 @@ def recovery_target(day, batch=None):
             return day, prior_action, batch
         if prior_action == "refunds":
             return day, "refunds", None
-        if prior_action == "refund_refresh" and expected == 0:
+        if prior_action == "refund_refresh":
             with duckdb.connect(str(ROOT / "bank.db"), read_only=True) as c:
                 source = c.execute(
                     "select source_batch from refund_refreshes where run_id=?", [batch]
@@ -288,6 +283,12 @@ def recovery_target(day, batch=None):
         if expected != int((inbox(day) / "count").read_text()):
             raise ValueError("restore original input size first")
     elif not (inbox(day) / "count").exists():
+        if any(transaction_inbox(day).glob("*.parquet")):
+            if (refund_inbox(day) / "changes.parquet").exists() or (
+                refund_inbox(day) / "refunds.parquet"
+            ).exists():
+                raise ValueError("multiple inboxes for this date, recover by batch ID")
+            return day, "transaction-delta", None
         if (refund_inbox(day) / "changes.parquet").exists():
             return day, "refund-delta", None
         if (refund_inbox(day) / "refunds.parquet").exists():
@@ -296,6 +297,11 @@ def recovery_target(day, batch=None):
 
 
 def main(action, day=DAY, *, replay_batch=None):
+    if action == "pipeline" and not (inbox(day) / "count").exists():
+        mode = daily_action(day)
+        if mode in ("transaction-delta", "refund-delta"):
+            return run(day, mode)
+        raise ValueError("no change files or daily count for this date")
     if action == "demo":
         prepare(day, 10000, True)
         return run(day, "demo", n=10000)

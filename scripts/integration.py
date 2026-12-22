@@ -13,6 +13,7 @@ from airflow.utils.state import DagRunState
 import pipeline as p
 from data_generator.bank import defer_instalment
 from scripts.transaction_example import write_changes
+from scripts.incremental_example import write_step
 
 
 def check():
@@ -28,9 +29,12 @@ def check():
     assert first.retries == 2
     with patch.dict(os.environ, FAILURE_WEBHOOK="https://example.invalid/test"), patch(
         "urllib.request.urlopen"
-    ) as send:
+    ) as send, patch("logging.error") as alert_log:
         first.on_failure_callback(
             {"task_instance": first, "run_id": "synthetic-failure"}
+        )
+        alert_log.assert_called_once_with(
+            "SettleTrace failed: transaction_ingestion synthetic-failure"
         )
         send.assert_called_once()
         assert b"synthetic-failure" in send.call_args.args[0].data
@@ -232,12 +236,45 @@ def check():
             assert db.sql(
                 f"select count(*) from {table} where {condition}"
             ).fetchone() == (0,)
+    # Prove the first publication works without any prior tables, files or counts.
+    with patch.object(p, "ROOT", p.ROOT / "incremental"):
+        cold = "2026-03-04"
+        write_step(cold, "payment")
+        execute("transactions", 12, day=cold)
+        with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+            original = db.sql(
+                "select batch from audit where state='REVIEW'"
+            ).fetchone()[0]
+            assert db.sql("select count(*) from pending_records").fetchone() == (2,)
+        write_step(cold, "complete")
+        execute("daily", 13, day=cold)
+        write_step(cold, "refund")
+        execute("refunds", 14, day=cold, mode="delta")
+        execute("recover", 15, batch=original)
+        assert not p.inbox(cold).exists()
+        with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+            assert db.sql("select count(*) from snapshot_controls").fetchone() == (0,)
+            assert db.sql("select count(*) from deferred_releases").fetchone() == (2,)
+            assert (
+                db.sql(
+                    """select checked,transactions,problems,pc.payments,pc.merchant_sales,state
+                from reports join reconciliation_runs using(run_id)
+                join pending_counts pc using(run_id) join audit on batch=run_id
+                order by revision"""
+                ).fetchall()
+                == [
+                    (0, 0, 0, 1, 1, "REVIEW"),
+                    (1, 1, 1, 0, 0, "REVIEW"),
+                    (1, 1, 0, 0, 0, "OK"),
+                    (0, 1, 0, 0, 0, "OK"),
+                ]
+            )
         objects = client.list_objects_v2(Bucket=bucket)["Contents"]
-        assert len(objects) == 38, len(objects)
+        assert len(objects) == 47, len(objects)
         for obj in objects:
             body = client.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
             assert hashlib.sha256(body).hexdigest() == Path(obj["Key"]).stem
-    print("PASS: 11 DAG runs, 51 tasks, 38 verified objects, 110000 payments")
+    print("PASS: 15 DAG runs, 69 tasks, 47 verified objects, 110001 payments")
 
 
 if __name__ == "__main__":
