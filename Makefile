@@ -29,3 +29,9 @@ refund-demo refund-only-demo:
 .PHONY: incremental-demo
 incremental-demo:
 	STORE=file $(PY) -m scripts.incremental_example demo
+
+.PHONY: check-deliveries delivery-demo
+check-deliveries:
+	$(PY) -m scripts.check_deliveries
+delivery-demo:
+	STORE=file $(PY) -m scripts.delivery_demo

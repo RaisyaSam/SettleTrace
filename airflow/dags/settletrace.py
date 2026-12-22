@@ -6,16 +6,20 @@ from airflow.operators.python import get_current_context
 
 
 def alert(context):
-    import os, urllib.request, json
-
     message = (
         f"SettleTrace failed: {context['task_instance'].task_id} {context['run_id']}"
     )
     logging.error(message)
-    if os.getenv("FAILURE_WEBHOOK"):
+    post("FAILURE_WEBHOOK", message)
+
+
+def post(variable, message):
+    import os, urllib.request, json
+
+    if os.getenv(variable):
         urllib.request.urlopen(
             urllib.request.Request(
-                os.environ["FAILURE_WEBHOOK"],
+                os.environ[variable],
                 json.dumps({"text": message}).encode(),
                 {"Content-Type": "application/json"},
             ),
@@ -137,3 +141,43 @@ backfill = workflow("backfill")
 recover = workflow("recover")
 refunds = workflow("refunds")
 transactions = workflow("transactions")
+
+
+@dag(
+    dag_id="settletrace_delivery_monitor",
+    start_date=pendulum.datetime(2026, 1, 1, tz="Asia/Kuala_Lumpur"),
+    schedule="*/15 * * * *",
+    catchup=False,
+    max_active_runs=1,
+    default_args={
+        "retries": 2,
+        "retry_delay": timedelta(minutes=2),
+        "on_failure_callback": alert,
+    },
+)
+def delivery_monitor():
+    @task
+    def check_producers():
+        import pipeline as p
+        from data_quality.delivery import monitor
+
+        conf = get_current_context()["dag_run"].conf or {}
+        result = monitor(p.ROOT, conf.get("day"))
+        return len(result["findings"])
+
+    @task
+    def report_changes(open_count):
+        import pipeline as p
+        from data_quality.delivery import notify
+
+        def send(message):
+            logging.info("%s", message)
+            post("DELIVERY_WEBHOOK", message)
+
+        notify(p.ROOT, send)
+        logging.info("Open producer findings in scan: %s", open_count)
+
+    report_changes(check_producers())
+
+
+monitor_dag = delivery_monitor()

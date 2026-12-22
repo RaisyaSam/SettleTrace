@@ -103,6 +103,18 @@ To enforce checks from the first delivery, set `REQUIRE_DELTA_MANIFEST=1`. Legac
 
 [Reproduce a missing ledger and recover](docs/runbooks/completeness.md) · [Producer contract](docs/runbooks/completeness.md#producer-contract) · [Regression tests](tests/test_completeness.py)
 
+### What if the producer sends nothing?
+
+Every 15 minutes an independent Airflow monitor checks nine source schedules in Malaysia time. At 09:15 it can flag a silent payment producer even on an empty warehouse. At close it compares the producer's final delivery count, row count and last sequence with committed manifests. A zero-change signal can close a quiet day. Replays never inflate those counts.
+
+```sh
+make delivery-demo
+```
+
+Follow **Pipeline Health** from a missed deadline to a corrected close. The demo prints its dashboard command. For automatic checks, enable `settletrace_delivery_monitor` in Airflow and adapt the sample deadlines to the producers.
+
+[Schedule, signal format and recovery](docs/runbooks/delivery-monitor.md) · [Monitor code](data_quality/delivery.py) · [Regression tests](tests/test_delivery.py)
+
 ### Correct payments and reference data together
 
 Put only changed records under `var/local/transactions/2026-03-02/`. Send any combination of these eight Parquet files.
@@ -148,7 +160,7 @@ make models
 make dashboard
 ```
 
-To verify MinIO and Airflow together, run `make integration` after setup. This builds both images, runs all five DAGs and checks object contents against the warehouse. The first MinIO build compiles a pinned source release and can take several minutes. See the [Docker verification guide](docs/runbooks/integration.md).
+To verify MinIO and Airflow together, run `make integration` after setup. This builds both images, runs all six DAGs and checks object contents against the warehouse. The first MinIO build compiles a pinned source release and can take several minutes. See the [Docker verification guide](docs/runbooks/integration.md).
 
 For the verified laptop path without Docker, use the filesystem backend in the same shell.
 
@@ -242,7 +254,7 @@ Full refresh won this small trial. The current model uses a separate revision pe
 
 ## Limits and next experiments
 
-Payment completeness stays unknown without a producer control or snapshot count. A sequence gap reveals a lost delivery when a later manifest arrives. Detecting a silent producer at the end of the day needs a separate schedule or end marker. Pending records need same-day reference keys. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
+Payment completeness stays unknown without a producer control or snapshot count. A sequence gap reveals a lost delivery when a later manifest arrives. The [delivery monitor](docs/runbooks/delivery-monitor.md) checks scheduled sources and closing signals independently. Monitor scheduler uptime separately. Pending records need same-day reference keys. The model expects one settlement per successful payment. A payment can have multiple refund references across dates against one cumulative approval. Standalone refunds have a separate per-date snapshot. Incremental files can patch either feed. Full snapshot imports remain authoritative for their feed and date. Full snapshots still require validation, comparison and Silver partition replacement. Matching, fact writes and financial totals are incremental. Changes to the matching SQL trigger a full check on each date's next publication. Reversals cancel the full payment in one entry. Keep writers serialized and avoid concurrent input generation for the same date. Local content addressing is an application convention, without storage-level retention locks. Next experiments include partial captures, settlement holidays, a producer-signed manifest and repeated benchmarks with larger partitions.
 
 [90-second recording plan](docs/demo.md) · [Contributing](CONTRIBUTING.md)
 

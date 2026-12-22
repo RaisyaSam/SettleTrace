@@ -6,6 +6,9 @@ All times ending in _at on source events are Malaysia wall time. Operational tim
 |---|---|
 | audit | batch UUID, day, action, scenario, started, duration in seconds, state, error, expected_rows |
 | files | batch and source, local path containing the object key, checksum, received time |
+| delivery_events | Event ID per date and source when status or evidence changes. Includes observed delivery count, rows, last sequence, schedule target, close deadline, producer signal, incident flag, transition and notification acknowledgement |
+| producer_status | Latest delivery event per date and source, including dates with no audit batch. Filter on incident for open findings |
+| delivery_scans | One row per completed check, with evaluation time, automatic window flag, number of dates and open finding count. See the [monitor guide](../runbooks/delivery-monitor.md) |
 | silver_payments | id embeds date, account_id, merchant_id, channel, sen, currency, status, event_at, needs_refund and resolved refund_due_sen |
 | silver_accounts / dim_account | daily account_id, synthetic alias and city / version starts at business_date and ends before valid_until, null for open version |
 | silver_merchants / silver_reference | merchant_id to merchant_name / channel and currency to scale_digits |

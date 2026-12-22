@@ -52,6 +52,17 @@ pages = [
 if not (p.ROOT / "bank.db").exists():
     st.info("Submit a transaction or refund change, or run make demo.")
     st.stop()
+tables = q("show tables").name.tolist()
+dates = []
+if "audit" in tables:
+    dates.append("select day::varchar d from audit")
+if "producer_status" in tables:
+    dates.append("select day::varchar d from producer_status")
+if not dates:
+    st.stop()
+days = q("select distinct d from (" + " union all ".join(dates) + ") order by 1 desc").d
+if days.empty:
+    st.stop()
 with st.sidebar:
     st.markdown("## :green[◈] SettleTrace")
     st.caption("FINANCIAL OPERATIONS")
@@ -60,14 +71,49 @@ with st.sidebar:
     day = str(
         st.selectbox(
             "Business date",
-            q("select distinct day::varchar d from audit order by 1 desc").d,
+            days,
         )
     )
     st.caption("Synthetic bank  /  MYR  /  Malaysia")
 i = pages.index(page)
 tag("OPERATIONS   /   " + day + "   ·   MYR")
 st.title(page)
+if "producer_status" in tables:
+    producers = q(
+        """
+        select source,status,incident,deliveries,required_deliveries,received_rows,last_sequence,
+               close_due at time zone 'Asia/Kuala_Lumpur' as close_due_myt,
+               changed_at at time zone 'Asia/Kuala_Lumpur' as changed_myt, signal
+        from producer_status where day=? order by incident desc,source""",
+        day,
+    )
+    if not producers.empty:
+        count = int(producers.incident.sum())
+        if count:
+            st.warning(
+                f"{count} open producer {'finding' if count == 1 else 'findings'}. See Pipeline Health for delivery evidence."
+            )
+        if i in [1, 3] or "audit" not in tables:
+            st.subheader("Scheduled deliveries")
+            st.caption(
+                "Malaysia time · Only committed, non-replayed manifests count. A close signal can confirm zero changes."
+            )
+            table(producers)
+        if i in [1, 7]:
+            st.subheader("Producer history")
+            table(
+                q(
+                    """select event_id,source,transition,status,changed_at,notified_at
+                       from delivery_events where day=? order by event_id desc limit 100""",
+                    day,
+                )
+            )
+if "audit" not in tables:
+    st.stop()
 a = q("select * from audit where day=? order by started desc", day)
+if a.empty:
+    st.info("No ingestion attempts on this date.")
+    st.stop()
 if i == 6:
     scenario = st.selectbox("Fault injection", p.SCENARIOS)
     st.warning(
@@ -97,7 +143,6 @@ if i == 1:
     st.bar_chart(a.set_index("started").duration, color="#36dabc")
     table(a)
     st.stop()
-tables = q("show tables").name.tolist()
 if i == 3 and "source_checks" in tables:
     checks = q(
         """select started,action,seq,is_replay,source,c.expected_rows,received_rows,

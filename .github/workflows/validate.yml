@@ -47,4 +47,6 @@ jobs:
           make transaction-delta
           make models
           test ! -e "var/$ST_ENV/input/$DAY"
+      - name: Detect silent producers and validate end-of-day signals
+        run: make delivery-demo
       - run: make integration

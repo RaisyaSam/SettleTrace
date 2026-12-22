@@ -14,6 +14,7 @@ import pipeline as p
 from data_generator.bank import defer_instalment
 from scripts.transaction_example import write_changes
 from scripts.incremental_example import write_step
+from scripts.delivery_demo import close
 
 
 def check():
@@ -46,7 +47,9 @@ def check():
         )
         assert run.state == DagRunState.SUCCESS
         assert len(run.get_task_instances()) == (
-            3 if workflow in ("refunds", "transactions") else 6
+            2
+            if workflow == "delivery_monitor"
+            else 3 if workflow in ("refunds", "transactions") else 6
         )
         assert all(t.state == "success" for t in run.get_task_instances())
 
@@ -281,12 +284,37 @@ def check():
                     (0, 1, 0, 0, 0, "OK"),
                 ]
             )
+        # No new input files are needed for a scheduled close check. Deliberately
+        # omit the final refund signal, then verify exactly one alert and recovery.
+        for source in set(p.contracts) - {"refunds"}:
+            seq = 1 if source in ("payments", "merchant_sales") else 2
+            close(p.ROOT, cold, source, 1, 2 if source == "ledger" else 1, seq)
+        with patch.dict(
+            os.environ,
+            DELIVERY_WEBHOOK="https://example.invalid/test",
+            DELIVERY_SCHEDULE="",
+        ), patch("urllib.request.urlopen") as send:
+            execute("delivery_monitor", 16, day=cold)
+            execute("delivery_monitor", 17, day=cold)
+            send.assert_called_once()
+            assert b"refunds OPEN MISSING_EOD" in send.call_args.args[0].data
+            close(p.ROOT, cold, "refunds", 1, 1, 1)
+            execute("delivery_monitor", 18, day=cold)
+            assert send.call_count == 2
+            assert b"refunds RESOLVED CLOSED" in send.call_args.args[0].data
+        with p.duckdb.connect(str(p.ROOT / "bank.db"), read_only=True) as db:
+            assert db.sql(
+                "select count(*) from producer_status where status='CLOSED'"
+            ).fetchone() == (9,)
+            assert db.sql(
+                "select count(*) from delivery_events where notified_at is not null"
+            ).fetchone() == (2,)
         objects = client.list_objects_v2(Bucket=bucket)["Contents"]
         assert len(objects) == 47, len(objects)
         for obj in objects:
             body = client.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read()
             assert hashlib.sha256(body).hexdigest() == Path(obj["Key"]).stem
-    print("PASS: 15 DAG runs, 69 tasks, 47 verified objects, 110001 payments")
+    print("PASS: 18 DAG runs, 75 tasks, 47 verified objects, 110001 payments")
 
 
 if __name__ == "__main__":

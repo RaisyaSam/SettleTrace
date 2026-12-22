@@ -11,6 +11,8 @@ For [incremental transaction and reference files](transactions.md), trigger `set
 
 The daily and backfill DAGs select a full daily import when a count file exists. Otherwise they look for transaction files first, then a refund change file. Use the dedicated DAGs to process both inboxes separately. `make pipeline` follows the same priority. An empty date skips scheduled processing by default. For the synthetic generator, explicitly trigger with `{"day":"2026-02-28","generate_if_missing":true}` on a disposable date. This produces 100,000 sample payments if no inputs are found.
 
+For [silent producer detection](delivery-monitor.md), enable `settletrace_delivery_monitor` separately. It polls every 15 minutes even if the daily importer skips. Set `DELIVERY_SCHEDULE` to a worker-readable override and `DELIVERY_WEBHOOK` to a trusted transition endpoint if needed. Review the default expectations before enabling the monitor.
+
 ## Optional AWS and Snowflake analytics
 
 This path keeps the reconciliation engine local. AWS and Snowflake usage can incur charges. Set STORE=s3, BUCKET to your private AWS bucket and S3_ENDPOINT to an empty string. Remove demo keys and use the SDK credential chain with access scoped to read and write bronze and exports. Set AWS_DEFAULT_REGION. Run make demo and then `.venv/bin/python -m scripts.export`. This overwrites seven latest-state extracts for payments, accounts, merchants, merchant sales, channel references, payment revisions and file metadata. On upgrade, refresh exports and recreate the views in `infrastructure/snowflake.sql` before running the same-day relationship checks. Pause readers while replacing them.

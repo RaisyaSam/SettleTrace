@@ -1,0 +1,11 @@
+{
+  "payments":       {"checkpoints": {"09:00": 1, "17:00": 2}, "close_by": "23:59", "grace_minutes": 15},
+  "gateway":        {"checkpoints": {"09:30": 1}, "close_by": "23:59", "grace_minutes": 15},
+  "merchant_sales": {"checkpoints": {"10:00": 1}, "close_by": "23:59", "grace_minutes": 15},
+  "ledger":         {"checkpoints": {"18:00": 1}, "close_by": "23:59", "grace_minutes": 15},
+  "settlements":    {"checkpoints": {"21:00": 1}, "close_by": "23:59", "grace_minutes": 15},
+  "refunds":        {"checkpoints": {}, "close_by": "23:59", "grace_minutes": 15},
+  "accounts":       {"checkpoints": {}, "close_by": "23:59", "grace_minutes": 15},
+  "merchants":      {"checkpoints": {}, "close_by": "23:59", "grace_minutes": 15},
+  "reference":      {"checkpoints": {}, "close_by": "23:59", "grace_minutes": 15}
+}
